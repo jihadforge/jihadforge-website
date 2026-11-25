@@ -213,6 +213,7 @@ lineItems.push({
 
     const session = await stripe.checkout.sessions.create({
   mode: "payment",
+  allow_promotion_codes: true,
   automatic_tax: { enabled: true },
   payment_method_types: ["card"],
   line_items: lineItems,
