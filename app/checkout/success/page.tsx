@@ -16,21 +16,15 @@ type PurchasedItem = Pick<
   const sessionId = searchParams.get("session_id");
   const { removePurchasedItems, cartLoaded } = useCart();
 
-  const [status, setStatus] = useState<
-    "checking" | "paid" | "error"
+  const [verificationStatus, setStatus] = useState<
+    "checking" | "paid" | "no_payment_required" | "error"
   >("checking");
 
+  const status = sessionId ? verificationStatus : "error";
   const processedSession = useRef<string | null>(null);
 
   useEffect(() => {
-  if (!sessionId) {
-    setStatus("error");
-    return;
-  }
-
-  if (!cartLoaded) {
-    return;
-  }
+    if (!sessionId || !cartLoaded) return;
 
     let cancelled = false;
 
@@ -75,7 +69,7 @@ type PurchasedItem = Pick<
           processedSession.current = sessionId;
         }
 
-        setStatus("paid");
+        setStatus(result.noPaymentRequired === true ? "no_payment_required" : "paid");
       } catch (error) {
         console.error("Payment verification error:", error);
 
@@ -92,7 +86,8 @@ type PurchasedItem = Pick<
     };
   }, [sessionId, removePurchasedItems, cartLoaded]);
 
-  const paid = status === "paid";
+  const noPaymentRequired = status === "no_payment_required";
+  const paid = status === "paid" || noPaymentRequired;
 
   return (
     <main className="flex min-h-screen items-center justify-center bg-[#080808] px-6 text-white">
@@ -105,7 +100,7 @@ type PurchasedItem = Pick<
           {status === "checking"
             ? "Verifying Payment"
             : paid
-              ? "Payment Successful"
+              ? (noPaymentRequired ? "Order confirmed" : "Payment successful")
               : "Verification Unavailable"}
         </p>
 
@@ -119,7 +114,7 @@ type PurchasedItem = Pick<
 
         <p className="mt-6 leading-7 text-white/60">
           {paid
-            ? "Your payment has been received successfully."
+            ? (noPaymentRequired ? "Your order is confirmed. No payment was required." : "Your payment has been received successfully.")
             : status === "checking"
               ? "We're securely verifying your payment."
               : "We couldn't verify your payment. Please check your order before attempting another checkout."}

@@ -1,6 +1,11 @@
+import Image from "next/image";
+import brandLogo from "@/public/brand/jf-logo-white.png";
+import ProductImage from "@/app/components/ProductImage";
+import Link from "next/link";
 import { Rajdhani } from "next/font/google";
-import { getDatabaseProducts } from "@/lib/products-db";
-import { products } from "./products/data";
+import { getStorefrontCards } from "@/lib/products-db";
+export const metadata = { alternates: { canonical: "/" } };
+export const dynamic = "force-dynamic";
 
 const rajdhani = Rajdhani({
   subsets: ["latin"],
@@ -45,38 +50,23 @@ function Arrow() {
 }
 
 export default async function Home() {
-  const databaseProducts = await getDatabaseProducts();
+  const databaseProducts = await getStorefrontCards();
 
-  const homepageProducts = products
-  .filter((product) => product.slug === "awrah-forge-shorts")
-  .map((product) => {
-    const databaseProduct = databaseProducts.find(
-      (item) => item.slug === product.slug
-    );
+  const homepageProducts = databaseProducts.map((product) => {
+      const featuredImage = product.product_images[0];
 
-    const featuredImage =
-      databaseProduct?.product_images.find(
-        (image) => image.is_featured
-      ) ??
-      [...(databaseProduct?.product_images ?? [])].sort(
-        (firstImage, secondImage) =>
-          firstImage.position - secondImage.position
-      )[0];
-
-    return {
-      ...product,
-      name: databaseProduct?.name ?? product.name,
-      description:
-        databaseProduct?.description ?? product.description,
-      price: databaseProduct
-        ? `$${(databaseProduct.price_amount / 100).toFixed(2)}`
-        : product.price,
-      available: databaseProduct
-        ? databaseProduct.status === "active"
-        : product.available,
-      imageUrl: featuredImage?.image_url ?? null,
-    };
-  });
+      return {
+        slug: product.slug,
+        name: product.name,
+        description: product.description ?? "",
+        price: new Intl.NumberFormat("en-US", {
+          style: "currency",
+          currency: product.currency.toUpperCase(),
+        }).format(product.price_amount / 100),
+        label: "JihadForge",
+        imageUrl: featuredImage?.image_url ?? null,
+      };
+    });
   return (
     <main
       className={`${rajdhani.className} min-h-screen bg-[#080808] text-white`}
@@ -125,7 +115,7 @@ export default async function Home() {
             </div>
           </div>
 
-          <div className="relative flex min-h-[540px] items-center justify-center lg:min-h-[680px]">
+          <div className="relative flex items-center justify-center lg:min-h-[680px]">
             <div className="absolute h-[75%] w-[75%] rounded-full bg-white/[0.035] blur-3xl" />
 
             <div className="relative flex aspect-square w-full max-w-[620px] items-center justify-center border border-white/10 bg-[linear-gradient(145deg,#141414,#090909)]">
@@ -139,10 +129,10 @@ export default async function Home() {
                 Strength / Discipline / Growth
               </div>
 
-              <img
-                src="/brand/jf-logo-white.png"
+              <Image
+                src={brandLogo}
                 alt="JihadForge logo"
-                className="relative z-10 w-[68%] object-contain drop-shadow-[0_28px_45px_rgba(0,0,0,.8)]"
+                className="relative z-10 h-auto w-[68%] object-contain drop-shadow-[0_28px_45px_rgba(0,0,0,.8)]"
               />
             </div>
           </div>
@@ -167,7 +157,7 @@ export default async function Home() {
         </div>
       </section>
 
-      <section id="shop" className="border-b border-white/10">
+      <section id="shop" className="scroll-mt-24 border-b border-white/10">
         <div className="mx-auto max-w-[1400px] px-5 py-24 sm:px-8 lg:px-12 lg:py-32">
           <div className="mb-14 grid gap-8 lg:grid-cols-[1fr_.72fr] lg:items-end">
             <div>
@@ -187,68 +177,31 @@ export default async function Home() {
             </p>
           </div>
 
-          <div className="grid max-w-md border-l border-t border-white/10">
+          <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 sm:gap-8 lg:grid-cols-3 lg:gap-10">
             {homepageProducts.map((product, index) => (
-              <article
+              <Link
                 key={product.slug}
-                className="group border-b border-r border-white/10 bg-[#0d0d0d]"
+                href={`/product/${encodeURIComponent(product.slug)}`}
+                className="group block overflow-hidden rounded-sm border border-white/10 bg-[#0d0d0d] transition-colors duration-300 hover:border-white/30 hover:bg-[#121212] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white"
               >
-                {product.available ? (
-                  <a
-                    href={`/product/${product.slug}`}
-                    className="relative block aspect-[4/5] overflow-hidden border-b border-white/10 bg-[radial-gradient(circle_at_50%_34%,#303030_0%,#151515_42%,#090909_76%)]"
-                  >
-                    <span className="absolute left-5 top-5 text-[10px] font-bold uppercase tracking-[0.28em] text-white/30">
-                      0{index + 1}
-                    </span>
-
-                    {product.imageUrl ? (
-  <img
-    src={product.imageUrl}
-    alt={product.name}
-    className="absolute inset-0 h-full w-full object-cover transition duration-500 group-hover:scale-[1.035]"
-  />
-) : (
-  <div className="absolute inset-0 flex items-center justify-center">
-    <div className="relative h-[62%] w-[54%] transition duration-500 group-hover:scale-[1.035]">
-      <div className="absolute inset-x-[8%] top-0 h-[16%] border border-white/15 bg-[#252525]" />
-
-      <div className="absolute bottom-0 left-0 h-[86%] w-[47%] skew-x-[-4deg] border border-white/10 bg-gradient-to-b from-[#242424] to-[#0d0d0d]" />
-
-      <div className="absolute bottom-0 right-0 h-[86%] w-[47%] skew-x-[4deg] border border-white/10 bg-gradient-to-b from-[#242424] to-[#0d0d0d]" />
-
-      <img
-        src="/brand/jf-logo-white.png"
-        alt=""
-        className="absolute bottom-[14%] left-[10%] z-10 w-12 opacity-75"
-      />
-    </div>
-  </div>
-)}
-                  </a>
-                ) : (
-                  <div className="relative aspect-[4/5] overflow-hidden border-b border-white/10 bg-[radial-gradient(circle_at_50%_34%,#303030_0%,#151515_42%,#090909_76%)]">
-                    <span className="absolute left-5 top-5 text-[10px] font-bold uppercase tracking-[0.28em] text-white/30">
-                      0{index + 1}
-                    </span>
-
-                    <div className="absolute inset-0 flex items-center justify-center">
-                      <div className="relative h-[62%] w-[54%]">
-                        <div className="absolute inset-x-[8%] top-0 h-[16%] border border-white/15 bg-[#252525]" />
-
-                        <div className="absolute bottom-0 left-0 h-[86%] w-[47%] skew-x-[-4deg] border border-white/10 bg-gradient-to-b from-[#242424] to-[#0d0d0d]" />
-
-                        <div className="absolute bottom-0 right-0 h-[86%] w-[47%] skew-x-[4deg] border border-white/10 bg-gradient-to-b from-[#242424] to-[#0d0d0d]" />
-
-                        <img
-                          src="/brand/jf-logo-white.png"
-                          alt=""
-                          className="absolute bottom-[14%] left-[10%] z-10 w-12 opacity-75"
-                        />
-                      </div>
+                <div className="relative aspect-[4/5] overflow-hidden border-b border-white/10 bg-[radial-gradient(circle_at_50%_34%,#303030_0%,#151515_42%,#090909_76%)]">
+                  <span aria-hidden="true" className="absolute left-5 top-5 text-[10px] font-bold uppercase tracking-[0.28em] text-white/30">
+                    0{index + 1}
+                  </span>
+                  {product.imageUrl ? (
+                    <ProductImage
+                      src={product.imageUrl}
+                      fill
+                      sizes="(min-width: 1024px) 33vw, (min-width: 640px) 50vw, 100vw"
+                      alt=""
+                      className="absolute inset-0 h-full w-full object-cover transition duration-500 motion-safe:group-hover:scale-[1.035]"
+                    />
+                  ) : (
+                    <div className="absolute inset-0 flex items-center justify-center text-sm uppercase tracking-widest text-white/40">
+                      Image coming soon
                     </div>
-                  </div>
-                )}
+                  )}
+                </div>
 
                 <div className="p-6 sm:p-7">
                   <p className="text-[10px] font-bold uppercase tracking-[0.28em] text-white/30">
@@ -269,21 +222,12 @@ export default async function Home() {
                     {product.description}
                   </p>
 
-                  {product.available ? (
-                    <a
-                      href={`/product/${product.slug}`}
-                      className="mt-5 flex w-full items-center justify-between border-t border-white/10 pt-5 text-xs font-bold uppercase tracking-[0.2em] text-white/58 transition group-hover:text-white"
-                    >
-                      View product
-                      <Arrow />
-                    </a>
-                  ) : (
-                    <div className="mt-5 flex w-full items-center justify-between border-t border-white/10 pt-5 text-xs font-bold uppercase tracking-[0.2em] text-white/25">
-                      Coming soon
-                    </div>
-                  )}
+                  <span className="mt-5 flex w-full items-center justify-between border-t border-white/10 pt-5 text-xs font-bold uppercase tracking-[0.2em] text-white/58 transition group-hover:text-white">
+                    View product
+                    <Arrow />
+                  </span>
                 </div>
-              </article>
+              </Link>
             ))}
           </div>
         </div>
@@ -294,10 +238,10 @@ export default async function Home() {
         className="relative overflow-hidden bg-[#d0d0d0] text-black"
       >
         <div className="absolute -right-16 -top-20 opacity-[0.035]">
-          <img
-            src="/brand/jf-logo-white.png"
+          <Image
+            src={brandLogo}
             alt=""
-            className="w-[760px]"
+            className="h-auto w-[760px]"
           />
         </div>
 
@@ -332,13 +276,13 @@ export default async function Home() {
         </div>
       </section>
 
-      <section id="about" className="border-b border-white/10">
+      <section id="about" className="scroll-mt-24 border-b border-white/10">
         <div className="mx-auto grid max-w-[1400px] gap-14 px-5 py-24 sm:px-8 lg:grid-cols-[.9fr_1.1fr] lg:px-12 lg:py-32">
-          <div className="flex min-h-[500px] items-center justify-center border border-white/10 bg-[linear-gradient(145deg,#151515,#090909)] p-10">
-            <img
-              src="/brand/jf-logo-white.png"
+          <div className="flex min-h-[280px] items-center sm:min-h-[420px] lg:min-h-[500px] justify-center border border-white/10 bg-[linear-gradient(145deg,#151515,#090909)] p-10">
+            <Image
+              src={brandLogo}
               alt="JihadForge logo"
-              className="w-[78%] max-w-[480px]"
+              className="h-auto w-[78%] max-w-[480px]"
             />
           </div>
 
@@ -404,8 +348,8 @@ export default async function Home() {
         <div className="mx-auto max-w-[1400px] px-5 py-12 sm:px-8 lg:px-12">
           <div className="flex flex-col justify-between gap-10 border-b border-white/10 pb-10 sm:flex-row">
             <div className="flex items-center gap-4">
-              <img
-                src="/brand/jf-logo-white.png"
+              <Image
+                src={brandLogo}
                 alt="JihadForge"
                 className="h-12 w-auto"
               />

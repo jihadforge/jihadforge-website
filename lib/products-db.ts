@@ -1,5 +1,6 @@
 
 import "server-only";
+import { cache } from "react";
 import { createClient } from "@supabase/supabase-js";
 
 const supabaseAdmin = createClient(
@@ -102,4 +103,48 @@ export async function getDatabaseProduct(
   }
 
   return data as DatabaseProduct;
-} 
+}
+
+export type StorefrontProduct = Pick<DatabaseProduct, "slug" | "name" | "description" | "price_amount" | "currency" | "product_images"> & {
+  product_variants: Omit<ProductVariant, "sku">[];
+};
+
+export const getActiveProduct = cache(async (slug: string): Promise<StorefrontProduct | null> => {
+  const { data, error } = await supabaseAdmin
+    .from("products")
+    .select("slug, name, description, price_amount, currency, product_variants(id, size, color, inventory_quantity, active), product_images(id, image_url, is_featured, is_color_main, color, position)")
+    .eq("slug", slug)
+    .eq("status", "active")
+    .maybeSingle();
+
+  if (error) {
+    console.error("Unable to retrieve storefront product:", error);
+    throw new Error("Unable to retrieve product.");
+  }
+
+  return data as StorefrontProduct | null;
+});
+
+export async function getStorefrontCards() {
+  const { data, error } = await supabaseAdmin.from("products")
+    .select("slug, name, description, price_amount, currency, product_images(image_url, is_featured, position)")
+    .eq("status", "active")
+    .order("created_at", { ascending: false })
+    .order("is_featured", { referencedTable: "product_images", ascending: false })
+    .order("position", { referencedTable: "product_images", ascending: true })
+    .limit(1, { referencedTable: "product_images" });
+  if (error) throw new Error("Unable to retrieve products.");
+  return data;
+}
+
+export async function getActiveProductSlugs() {
+  const slugs: string[] = [];
+  const pageSize = 500;
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await supabaseAdmin.from("products").select("slug")
+      .eq("status", "active").order("slug").range(offset, offset + pageSize - 1);
+    if (error) throw new Error("Unable to retrieve sitemap products.");
+    slugs.push(...data.map(({ slug }) => slug));
+    if (data.length < pageSize) return slugs;
+  }
+}

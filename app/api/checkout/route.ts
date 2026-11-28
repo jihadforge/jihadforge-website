@@ -1,340 +1,247 @@
+import { createHmac, randomUUID } from "node:crypto";
+import { isIP } from "node:net";
 import { NextResponse } from "next/server";
 import Stripe from "stripe";
 import { createClient } from "@supabase/supabase-js";
-
-import { PRODUCTS, type ProductId } from "@/lib/products";
+import { findProductVariant, usShippingAmount } from "@/lib/storefront-product";
+import { validOrderLines } from "@/lib/reserved-items";
+import { getCheckoutOrigin, getStripeKey } from "@/lib/stripe-config";
 
 export const runtime = "nodejs";
 
-type CheckoutCartItem = {
-  productId: ProductId;
-  size: string;
-  color: string;
-  quantity: number;
-};
+type CartItem = { productId: string; size: string; color: string; quantity: number };
 
-type CheckoutRequestBody = {
-  items?: CheckoutCartItem[];
-  email?: string;
-};
-
-function isProductId(value: string): value is ProductId {
-  return Object.prototype.hasOwnProperty.call(PRODUCTS, value);
+function validItem(item: CartItem) {
+  return item && typeof item.productId === "string" && item.productId.trim() &&
+    item.productId.length <= 200 && typeof item.size === "string" && item.size.trim() &&
+    item.size.length <= 100 && typeof item.color === "string" && item.color.trim() &&
+    item.color.length <= 100 && Number.isInteger(item.quantity) &&
+    item.quantity >= 1 && item.quantity <= 10;
 }
 
-function normalizeColor(value: string) {
-  return value.trim().toLowerCase().replace("gray", "grey");
+function reject(error: string, status: number, retryAfter?: number) {
+  return NextResponse.json({ error }, {
+    status,
+    headers: retryAfter ? { "Retry-After": String(retryAfter) } : undefined,
+  });
 }
 
 export async function POST(request: Request) {
-  const stripeSecretKey = process.env.STRIPE_SECRET_KEY;
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const supabaseKey = process.env.SUPABASE_SECRET_KEY;
-
-  if (!stripeSecretKey || !supabaseUrl || !supabaseKey) {
-    return NextResponse.json(
-      { error: "Checkout is not configured." },
-      { status: 500 }
-    );
+  const stripeKey = getStripeKey();
+  const siteUrl = stripeKey && getCheckoutOrigin(stripeKey);
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.SUPABASE_SECRET_KEY;
+  const hashKey = process.env.CRON_SECRET;
+  if (!stripeKey || !siteUrl || !url || !key || !hashKey) {
+    return reject("Checkout is unavailable in this environment.", 503);
   }
 
-  const supabase = createClient(supabaseUrl, supabaseKey, {
-    auth: {
-      persistSession: false,
-      autoRefreshToken: false,
-    },
+  const ip = process.env.VERCEL === "1"
+    ? request.headers.get("x-vercel-forwarded-for")?.trim() ?? ""
+    : "127.0.0.1";
+  if (!isIP(ip)) return reject("Unable to verify checkout request.", 503);
+
+  const rawBody = await request.text().catch(() => "");
+  if (rawBody.length > 32_768) return reject("Checkout request is too large.", 413);
+  let body: { items?: CartItem[]; email?: string; attemptId?: string } | null;
+  try {
+    body = JSON.parse(rawBody);
+  } catch {
+    return reject("Invalid checkout request.", 400);
+  }
+
+  if (!body || !Array.isArray(body.items) || !body.items.length ||
+      body.items.length > 100 || !body.items.every(validItem) ||
+      typeof body.attemptId !== "string" ||
+      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(body.attemptId)) {
+    return reject("One or more cart items are invalid.", 400);
+  }
+
+  const email = typeof body.email === "string" ? body.email.trim() : "";
+  if (email.length > 254 || (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+    return reject("Enter a valid email address.", 400);
+  }
+
+  const canonicalItems = body.items.map(({ productId, size, color, quantity }) =>
+    JSON.stringify([productId, size, color, quantity])
+  ).sort();
+  const digest = (value: string) => createHmac("sha256", hashKey).update(value).digest("hex");
+  const attempt = digest(JSON.stringify([body.attemptId, canonicalItems, email.toLowerCase()]));
+  const owner = randomUUID();
+  const stripe = new Stripe(stripeKey);
+  const supabase = createClient(url, key, {
+    auth: { persistSession: false, autoRefreshToken: false },
   });
 
-  const stripe = new Stripe(stripeSecretKey);
+  const { data, error } = await supabase.rpc("begin_store_checkout", {
+    p_attempt: attempt,
+    p_bucket: digest("checkout:" + ip),
+    p_owner: owner,
+  });
+  if (error || !data) {
+    console.error("Checkout request guard failed:", error?.code);
+    return reject("Checkout is temporarily unavailable.", 503);
+  }
+  if (data.state === "limited") return reject("Too many checkout attempts. Try again shortly.", 429, 600);
+  if (data.state === "pending") return reject("This checkout is already being prepared. Try again shortly.", 409, 5);
+
+  if (data.state === "ready" && typeof data.session_id === "string") {
+    try {
+      const session = await stripe.checkout.sessions.retrieve(data.session_id);
+      if (session.status === "open" && session.url) {
+        return NextResponse.json({ url: session.url, sessionId: session.id });
+      }
+      return reject("This checkout has closed. Refresh checkout to start a new session.", 409);
+    } catch {
+      return reject("Unable to retrieve checkout. Please try again.", 503);
+    }
+  }
+  if (data.state !== "claimed") return reject("Checkout is temporarily unavailable.", 503);
 
   let reservationId: string | null = null;
   let stripeSessionId: string | null = null;
+  let completed = false;
+  let safeToRetry = true;
 
   try {
-    const body = (await request.json()) as CheckoutRequestBody;
+    const { data: products, error: productError } = await supabase.from("products")
+      .select("slug, name, price_amount, currency, product_variants(id, size, color, active)")
+      .in("slug", [...new Set(body.items.map((item) => item.productId))])
+      .eq("status", "active");
+    if (productError) throw productError;
 
-    if (!Array.isArray(body.items) || body.items.length === 0) {
-      return NextResponse.json(
-        { error: "Your cart is empty." },
-        { status: 400 }
-      );
-    }
-
-    const requestedQuantities = new Map<string, number>();
-    const seenVariants = new Set<string>();
-
-    const lineItems: Stripe.Checkout.SessionCreateParams.LineItem[] =
-      [];
+    const bySlug = new Map(products?.map((product) => [product.slug, product]));
+    const quantities = new Map<string, number>();
+    const identities: Parameters<typeof validOrderLines>[0] = [];
+    const lineItems: Stripe.Checkout.SessionCreateParams.LineItem[] = [];
 
     for (const item of body.items) {
-      if (
-        !item ||
-        typeof item.productId !== "string" ||
-        !isProductId(item.productId) ||
-        typeof item.size !== "string" ||
-        !["S", "M", "L", "XL"].includes(item.size) ||
-        typeof item.color !== "string" ||
-        !["black", "grey", "sand", "olive green"].includes(
-          normalizeColor(item.color)
-        ) ||
-        typeof item.quantity !== "number" ||
-        !Number.isInteger(item.quantity) ||
-        item.quantity < 1 ||
-        item.quantity > 10
-      ) {
-        return NextResponse.json(
-          { error: "One or more cart items are invalid." },
-          { status: 400 }
-        );
+      const product = bySlug.get(item.productId);
+      if (!product) return reject("A product in your cart is no longer available.", 409);
+      if (product.currency.toLowerCase() !== "usd") {
+        return reject("U.S. checkout currently supports USD products only.", 409);
       }
+      const variant = findProductVariant(product.product_variants.filter((entry) => entry.active), item);
+      if (!variant) return reject("A size or color in your cart is no longer available.", 409);
+      if (quantities.has(variant.id)) return reject("Duplicate size and color found in cart.", 400);
 
-      const product = PRODUCTS[item.productId];
-
-      const { data: databaseProduct, error: productError } =
-        await supabase
-          .from("products")
-          .select(
-            "id, status, product_variants(id, size, color, inventory_quantity, active)"
-          )
-          .eq("slug", item.productId)
-          .single();
-
-      if (
-        productError ||
-        !databaseProduct ||
-        databaseProduct.status !== "active"
-      ) {
-        return NextResponse.json(
-          { error: `${product.name} is unavailable.` },
-          { status: 409 }
-        );
-      }
-
-      const variant = databaseProduct.product_variants.find(
-        (entry) =>
-          entry.active &&
-          entry.size === item.size &&
-          normalizeColor(entry.color) === normalizeColor(item.color)
-      );
-
-      if (!variant) {
-        return NextResponse.json(
-          {
-            error: `${product.name} (${item.color}, ${item.size}) is unavailable.`,
+      quantities.set(variant.id, item.quantity);
+      identities.push({ productId: product.slug, variantId: String(variant.id), size: variant.size, color: variant.color, quantity: item.quantity });
+      lineItems.push({
+        price_data: {
+          currency: "usd",
+          unit_amount: product.price_amount,
+          tax_behavior: "exclusive",
+          product_data: {
+            name: product.name,
+            description: "Size: " + variant.size + " | Color: " + variant.color,
+            tax_code: "txcd_30011000",
+            metadata: { productId: product.slug, variantId: String(variant.id), size: variant.size, color: variant.color },
           },
-          { status: 409 }
-        );
-      }
-
-      const totalRequested =
-        (requestedQuantities.get(variant.id) ?? 0) +
-        item.quantity;
-      if (seenVariants.has(variant.id)) {
-  return NextResponse.json(
-    {
-      error:
-        "Duplicate size and color found in cart. Please refresh your cart.",
-    },
-    { status: 400 }
-  );
-}
-
-seenVariants.add(variant.id);
-
-      if (totalRequested > 10) {
-        return NextResponse.json(
-          { error: "Maximum 10 units per variant." },
-          { status: 400 }
-        );
-      }
-
-      requestedQuantities.set(variant.id, totalRequested);
-
-      
-lineItems.push({
-  price_data: {
-    currency: "usd",
-    product_data: {
-  name: product.name,
-  description: `Size: ${item.size} | Color: ${item.color}`,
-  tax_code: "txcd_20030000",
-  metadata: {
-        productId: product.id,
-        size: item.size,
-        color: item.color,
-      },
-    },
-    unit_amount: Math.round(product.price * 100),
-  },
-  quantity: item.quantity,
-});
-    }
-
-    const reservationItems = Array.from(
-      requestedQuantities.entries()
-    ).map(([variant_id, quantity]) => ({
-      variant_id,
-      quantity,
-    }));
-
-    // Stripe Checkout expires in 30 minutes.
-    // Keep inventory reserved for 60 minutes to provide
-    // additional time for payment confirmation.
-    const checkoutExpiresAt = Math.floor(Date.now() / 1000) + 35 * 60;
-
-    const reservationExpiresAt = new Date(
-      (checkoutExpiresAt + 30 * 60) * 1000
-    ).toISOString();
-
-    // The database performs an atomic stock availability check.
-    const { data: reservedId, error: reservationError } =
-      await supabase.rpc("reserve_checkout_inventory", {
-        p_items: reservationItems,
-        p_expires_at: reservationExpiresAt,
-      });
-
-    if (reservationError || !reservedId) {
-      console.error("Inventory reservation failed:", reservationError);
-
-      return NextResponse.json(
-        {
-          error:
-            "One or more items are no longer available in the requested quantity.",
         },
-        { status: 409 }
-      );
+        quantity: item.quantity,
+      });
     }
 
-    reservationId = reservedId as string;
-
-    const siteUrl =
-      process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") ||
-      "http://localhost:3000";
-
-    const session = await stripe.checkout.sessions.create({
-  mode: "payment",
-  allow_promotion_codes: true,
-  automatic_tax: { enabled: true },
-  payment_method_types: ["card"],
-  line_items: lineItems,
-      expires_at: checkoutExpiresAt,
-      client_reference_id: reservationId,
-      metadata: {
-        store: "JihadForge",
-        reservationId,
-      },
-      customer_email:
-        typeof body.email === "string" && body.email.trim()
-          ? body.email.trim()
-          : undefined,
-      phone_number_collection: {
-        enabled: true,
-      },
-      shipping_address_collection: {
-        allowed_countries: ["US", "GB", "CA", "AU"],
-      },
-      billing_address_collection: "auto",
-      success_url: `${siteUrl}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${siteUrl}/checkout/cancel`,
+    if (!validOrderLines(identities, true)) return reject("Duplicate or invalid cart variants.", 400);
+    const checkoutExpiresAt = Math.floor(Date.now() / 1000) + 35 * 60;
+    safeToRetry = false;
+    const { data: reservedId, error: reservationError } = await supabase.rpc("reserve_store_checkout", {
+      p_owner: owner,
+      p_items: [...quantities].map(([variant_id, quantity]) => ({ variant_id, quantity })),
+      p_expires_at: new Date((checkoutExpiresAt + 30 * 60) * 1000).toISOString(),
     });
 
+    if (reservationError || !reservedId) {
+      safeToRetry = !reservationError;
+      if (reservationError) console.error("Checkout reservation failed:", reservationError.code);
+      return reject("One or more items are no longer available in that quantity.", 409);
+    }
+    reservationId = reservedId;
+    safeToRetry = true;
+    const { data: started, error: startError } = await supabase.rpc("start_store_reservation", {
+      p_id: reservationId, p_owner: owner,
+    });
+    if (startError || !started) throw new Error("Unable to authorize Stripe session creation.");
+
+    safeToRetry = false;
+    const session = await stripe.checkout.sessions.create({
+      mode: "payment",
+      allow_promotion_codes: true,
+      automatic_tax: { enabled: true },
+      payment_method_types: ["card"],
+      line_items: lineItems,
+      expires_at: checkoutExpiresAt,
+      client_reference_id: reservationId ?? undefined,
+      metadata: { store: "JihadForge", reservationId: reservationId ?? "", reservationSnapshot: "v1" },
+      customer_email: email || undefined,
+      phone_number_collection: { enabled: true },
+      shipping_address_collection: { allowed_countries: ["US"] },
+      shipping_options: [{
+        shipping_rate_data: {
+          type: "fixed_amount",
+          display_name: "U.S. standard shipping",
+          fixed_amount: { amount: usShippingAmount, currency: "usd" },
+          tax_behavior: "exclusive",
+          tax_code: "txcd_92010001",
+        },
+      }],
+      billing_address_collection: "auto",
+      success_url: siteUrl + "/checkout/success?session_id={CHECKOUT_SESSION_ID}",
+      cancel_url: siteUrl + "/checkout/cancel",
+    }, { idempotencyKey: "jihadforge-checkout/" + owner });
+
     stripeSessionId = session.id;
+    const { error: attachError } = await supabase.rpc("attach_checkout_session", {
+      p_reservation_id: reservationId,
+      p_stripe_session_id: session.id,
+    });
+    if (attachError || !session.url) throw new Error("Unable to attach checkout.");
 
-    const { error: attachError } = await supabase.rpc(
-      "attach_checkout_session",
-      {
-        p_reservation_id: reservationId,
-        p_stripe_session_id: session.id,
-      }
-    );
+    const { error: finishError, data: finished } = await supabase.rpc("finish_store_checkout", {
+      p_attempt: attempt, p_owner: owner, p_session: session.id,
+    });
+    if (finishError || !finished) throw new Error("Unable to save checkout attempt.");
 
-    if (attachError) {
-      console.error("Reservation attachment failed:", attachError);
-
-      // Prevent an untracked checkout from accepting payment.
+    completed = true;
+    return NextResponse.json({ url: session.url, sessionId: session.id });
+  } catch {
+    console.error("Checkout session creation failed.");
+    return reject("Unable to create checkout session. Please try again later.", 503);
+  } finally {
+    if (!completed && reservationId && (!stripeSessionId ? safeToRetry : true)) {
       try {
-        await stripe.checkout.sessions.expire(session.id);
-      } catch (expireError) {
-        console.error("Unable to expire Stripe session:", expireError);
-      }
-
-      throw new Error("Unable to attach inventory reservation.");
-    }
-
-    if (!session.url) {
-      try {
-        await stripe.checkout.sessions.expire(session.id);
-      } catch (expireError) {
-        console.error("Unable to expire Stripe session:", expireError);
-      }
-
-      throw new Error("Stripe did not return a Checkout URL.");
-    }
-
-    return NextResponse.json({ url: session.url });
-  } catch (error) {
-    console.error("Stripe checkout error:", error);
-
-if (reservationId) {
-  if (stripeSessionId) {
-    try {
-      const session = await stripe.checkout.sessions.retrieve(
-        stripeSessionId
-      );
-
-      if (session.status === "open") {
-        const expiredSession =
-  await stripe.checkout.sessions.expire(stripeSessionId);
-
-if (expiredSession.status === "expired") {
-  const { error: releaseError } = await supabase.rpc(
-    "release_checkout_reservation",
-    { p_stripe_session_id: stripeSessionId }
-  );
-
-  if (releaseError) {
-    console.error("Unable to release reservation:", releaseError);
-  }
-}
-      }
-
-      // Never release a completed or potentially paid checkout.
-      // The webhook handles completed payments.
-      if (session.status === "expired") {
-        const { error: releaseError } = await supabase.rpc(
-          "release_checkout_reservation",
-          { p_stripe_session_id: stripeSessionId }
-        );
-
-        if (releaseError) {
-          console.error(
-            "Unable to release reservation:",
-            releaseError
-          );
+        if (stripeSessionId) {
+          const current = await stripe.checkout.sessions.retrieve(stripeSessionId);
+          const closed = current.status === "open"
+            ? await stripe.checkout.sessions.expire(stripeSessionId)
+            : current;
+          if (closed.status === "expired" && closed.payment_status === "unpaid") {
+            const { error: releaseError } = await supabase.rpc("release_store_expired_checkout", {
+              p_id: reservationId, p_session: stripeSessionId,
+            });
+            safeToRetry = !releaseError;
+          }
+        } else {
+          const { error: cancelError } = await supabase.rpc("cancel_unattached_reservation", {
+            p_reservation_id: reservationId,
+          });
+          safeToRetry = !cancelError;
         }
+      } catch {
+        safeToRetry = false;
+        console.error("Checkout cleanup requires recovery.");
       }
-    } catch (cleanupError) {
-      console.error("Stripe session cleanup failed:", cleanupError);
     }
-  }
-
-  const { error: cancelError } = await supabase.rpc(
-    "cancel_unattached_reservation",
-    { p_reservation_id: reservationId }
-  );
-
-  if (cancelError) {
-    console.error(
-      "Unable to cancel unattached reservation:",
-      cancelError
-    );
-  }
-}
-
-
-    return NextResponse.json(
-      { error: "Unable to create checkout session." },
-      { status: 500 }
-    );
+    if (!completed && safeToRetry) {
+      try {
+        const { error: finishError } = await supabase.rpc("finish_store_checkout", {
+          p_attempt: attempt, p_owner: owner, p_session: null,
+        });
+        if (finishError) console.error("Unable to finish failed checkout attempt:", finishError.code);
+      } catch {
+        console.error("Unable to finish failed checkout attempt.");
+      }
+    }
   }
 }

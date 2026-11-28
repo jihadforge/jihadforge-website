@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 export const metadata = {
+  alternates: { canonical: "/contact" },
   title: "Contact Us | JihadForge",
   description:
     "Contact JihadForge customer support for questions about orders, sizing, shipping, returns, and products.",
@@ -26,8 +27,8 @@ export default function ContactPage() {
         </h1>
 
         <p className="mb-12 text-neutral-400">
-          Have a question? We're here to help.
-          Whether it's about your order, sizing, shipping,
+          Have a question? We&apos;re here to help.
+          Whether it&apos;s about your order, sizing, shipping,
           or our products, feel free to reach out.
         </p>
 

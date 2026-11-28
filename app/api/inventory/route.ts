@@ -3,7 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     const supabase = createClient(
       process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -16,7 +16,8 @@ export async function GET() {
       }
     );
 
-    const { data, error } = await supabase
+    const slugs = new URL(request.url).searchParams.getAll("slug");
+    const productsQuery = supabase
       .from("product_variants")
       .select(`
         id,
@@ -26,11 +27,18 @@ export async function GET() {
         active,
         products!inner (
           slug,
+          name,
+          price_amount,
+          currency,
           status
         )
       `)
       .eq("active", true)
       .eq("products.status", "active");
+
+    if (slugs.length) productsQuery.in("products.slug", slugs);
+
+    const { data, error } = await productsQuery;
 
     if (error) {
       console.error("Inventory API error:", error);

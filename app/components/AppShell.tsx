@@ -7,8 +7,10 @@ import Navbar from "./Navbar";
 
 export default function AppShell({
   children,
+  staging,
 }: {
   children: React.ReactNode;
+  staging: boolean;
 }) {
   const pathname = usePathname();
   const isAdminPage = pathname.startsWith("/admin");
@@ -22,10 +24,12 @@ export default function AppShell({
 
   return (
     <CartProvider>
-      <Navbar />
+      <div className="min-h-screen bg-[#080808] text-white">
+        <Navbar />
+        {children}
+      </div>
 
-      {children}
-
+      {!staging && <>
       <Script
         src="https://static.klaviyo.com/onsite/js/WSgfcM/klaviyo.js?company_id=WSgfcM"
         strategy="afterInteractive"
@@ -76,6 +80,7 @@ export default function AppShell({
           }();
         `}
       </Script>
+      </>}
     </CartProvider>
   );
 }

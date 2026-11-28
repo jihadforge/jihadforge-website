@@ -1,5 +1,7 @@
 "use server";
 
+import { requireAdmin } from "@/lib/admin-auth";
+
 import { revalidatePath } from "next/cache";
 import { createClient } from "@supabase/supabase-js";
 
@@ -15,11 +17,12 @@ const supabase = createClient(
 );
 
 export async function updateProduct(formData: FormData) {
-  const id = formData.get("id") as string;
+  await requireAdmin();
+  const id = String(formData.get("id") ?? "");
 
-  const name = formData.get("name") as string;
+  const name = String(formData.get("name") ?? "").trim();
 
-  const description = formData.get("description") as string;
+  const description = String(formData.get("description") ?? "").trim();
 
   const price = Number(formData.get("price"));
 
@@ -27,6 +30,12 @@ export async function updateProduct(formData: FormData) {
     | "draft"
     | "active"
     | "archived";
+
+  if (!id || !name || !String(formData.get("price") ?? "").trim() ||
+      !Number.isFinite(price) || price < 0 || price > 999999.99 ||
+      !["draft", "active", "archived"].includes(status)) {
+    throw new Error("Invalid product details.");
+  }
 
   const { error } = await supabase
     .from("products")
@@ -43,5 +52,7 @@ export async function updateProduct(formData: FormData) {
   }
 
   revalidatePath("/admin/products");
-  revalidatePath(`/admin/products`);
+  revalidatePath("/admin/products/[slug]", "page");
+  revalidatePath("/");
+  revalidatePath("/product/[slug]", "page");
 }

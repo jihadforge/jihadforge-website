@@ -1,5 +1,8 @@
 "use server";
 
+import { requireAdmin } from "@/lib/admin-auth";
+
+import { sendShippingConfirmation } from "@/lib/shipping-confirmation";
 import { revalidatePath } from "next/cache";
 import {
   updateOrderStatus,
@@ -9,6 +12,7 @@ import {
 export async function changeOrderStatus(
   formData: FormData
 ) {
+  await requireAdmin();
   const id = String(formData.get("id") ?? "");
   const status = String(formData.get("status") ?? "");
 
@@ -34,6 +38,7 @@ export async function changeOrderStatus(
 export async function saveOrderTracking(
   formData: FormData
 ) {
+  await requireAdmin();
   const id = String(formData.get("id") ?? "").trim();
 
   const shippingCarrier = String(
@@ -48,23 +53,25 @@ export async function saveOrderTracking(
     throw new Error("Missing order ID.");
   }
 
-  if (!shippingCarrier) {
+  if (!["USPS", "UPS", "FedEx", "DHL", "Other"].includes(shippingCarrier)) {
     throw new Error(
       "Please select a shipping carrier."
     );
   }
 
-  if (!trackingNumber) {
+  if (!/^[a-z0-9][a-z0-9 -]{2,79}$/i.test(trackingNumber)) {
     throw new Error(
       "Please enter a tracking number."
     );
   }
 
-  await updateOrderTracking(
-    id,
-    shippingCarrier,
-    trackingNumber
-  );
+  const supabase = await updateOrderTracking(id, shippingCarrier, trackingNumber);
+
+  try {
+    await sendShippingConfirmation(supabase, id);
+  } catch {
+    console.error("Shipping confirmation queued for retry:", id);
+  }
 
   revalidatePath("/admin");
   revalidatePath("/admin/orders");

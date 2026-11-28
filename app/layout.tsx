@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import { defaultSocialImage, isIndexableDeployment, siteOrigin } from "@/lib/site-url";
 import AppShell from "./components/AppShell";
 import "./globals.css";
 
@@ -14,6 +15,10 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL(siteOrigin),
+  robots: isIndexableDeployment ? undefined : { index: false, follow: false },
+  openGraph: { siteName: "JihadForge", type: "website", images: [defaultSocialImage] },
+  twitter: { card: "summary_large_image", images: [defaultSocialImage] },
   title: "JihadForge | Built With Purpose",
   description:
     "Premium modest performance wear built for discipline, strength, and purpose.",
@@ -30,7 +35,7 @@ export default function RootLayout({
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
       <body className="min-h-full">
-        <AppShell>{children}</AppShell>
+        <AppShell staging={process.env.JIHADFORGE_STAGING === "1"}>{children}</AppShell>
       </body>
     </html>
   );

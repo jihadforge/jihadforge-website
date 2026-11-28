@@ -1,238 +1,149 @@
 "use server";
 
+import { requireAdmin } from "@/lib/admin-auth";
+import { imageFormats, imageUploadLimit, isProductImageType } from "@/lib/image-upload";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@supabase/supabase-js";
+import sharp from "sharp";
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
   process.env.SUPABASE_SECRET_KEY!,
-  {
-    auth: {
-      persistSession: false,
-      autoRefreshToken: false,
-    },
-  }
+  { auth: { persistSession: false, autoRefreshToken: false } }
 );
 
-function refreshProductPages(productSlug: string) {
+function refreshProductPages(slug: string) {
   revalidatePath("/");
   revalidatePath("/admin/products");
-  revalidatePath(`/admin/products/${productSlug}`);
-  revalidatePath(`/product/${productSlug}`);
+  revalidatePath("/admin/products/" + slug);
+  revalidatePath("/product/" + slug);
 }
 
-export async function uploadProductImage(
-  productId: string,
-  formData: FormData
-) {
-  const file = formData.get("image") as File | null;
-
-  if (!file || file.size === 0) {
-    throw new Error("No file uploaded.");
-  }
-
-  const allowedTypes = [
-    "image/jpeg",
-    "image/png",
-    "image/webp",
-  ];
-
-  if (!allowedTypes.includes(file.type)) {
-    throw new Error(
-      "Only JPG, PNG, and WebP images are allowed."
-    );
-  }
-
-  if (file.size > 10 * 1024 * 1024) {
-    throw new Error("The image must be 10 MB or smaller.");
-  }
-
-  const productSlug = String(
-    formData.get("productSlug") ?? ""
-  );
-
-  const extension =
-    file.name.split(".").pop()?.toLowerCase() || "jpg";
-
-  const storagePath =
-    `${productId}/${crypto.randomUUID()}.${extension}`;
-
-  const bytes = await file.arrayBuffer();
-
-  const { error: uploadError } = await supabase.storage
-    .from("products")
-    .upload(storagePath, bytes, {
-      contentType: file.type,
-      upsert: false,
-    });
-
-  if (uploadError) {
-    throw new Error(uploadError.message);
-  }
-
-  const {
-    data: { publicUrl },
-  } = supabase.storage
-    .from("products")
-    .getPublicUrl(storagePath);
-
-  const { count, error: countError } = await supabase
-    .from("product_images")
-    .select("id", {
-      count: "exact",
-      head: true,
-    })
-    .eq("product_id", productId);
-
-  if (countError) {
-    await supabase.storage
-      .from("products")
-      .remove([storagePath]);
-
-    throw new Error(countError.message);
-  }
-
-  const isFirstImage = (count ?? 0) === 0;
-
-  const { error: databaseError } = await supabase
-    .from("product_images")
-    .insert({
-      product_id: productId,
-      image_url: publicUrl,
-      position: count ?? 0,
-      is_featured: isFirstImage,
-    });
-
-  if (databaseError) {
-    await supabase.storage
-      .from("products")
-      .remove([storagePath]);
-
-    throw new Error(databaseError.message);
-  }
-
-  refreshProductPages(productSlug);
+async function findProduct(id: string) {
+  const { data, error } = await supabase.from("products")
+    .select("id, slug").eq("id", id).maybeSingle();
+  if (error || !data) throw new Error("Product not found.");
+  return data;
 }
 
-export async function setFeaturedProductImage(
-  formData: FormData
-) {
-  const imageId = String(formData.get("imageId") ?? "");
-  const productId = String(formData.get("productId") ?? "");
-  const productSlug = String(
-    formData.get("productSlug") ?? ""
-  );
-
-  if (!imageId || !productId || !productSlug) {
-    throw new Error("Missing image or product information.");
-  }
-
-  const { error: resetError } = await supabase
-    .from("product_images")
-    .update({
-      is_featured: false,
-    })
-    .eq("product_id", productId);
-
-  if (resetError) {
-    throw new Error(resetError.message);
-  }
-
-  const { error: featuredError } = await supabase
-    .from("product_images")
-    .update({
-      is_featured: true,
-    })
-    .eq("id", imageId)
-    .eq("product_id", productId);
-
-  if (featuredError) {
-    throw new Error(featuredError.message);
-  }
-
-  refreshProductPages(productSlug);
+function validUploadPath(path: string, id: string) {
+  return path.startsWith(id + "/") &&
+    /^[a-f0-9-]{36}\.(jpeg|png|webp)$/i.test(path.slice(id.length + 1));
 }
 
-export async function deleteProductImage(
-  formData: FormData
-) {
-  const imageId = String(formData.get("imageId") ?? "");
-  const imageUrl = String(formData.get("imageUrl") ?? "");
-  const productId = String(formData.get("productId") ?? "");
-  const productSlug = String(
-    formData.get("productSlug") ?? ""
-  );
+async function removeImageAsset(path: string) {
+  try {
+    const { error } = await supabase.storage.from("products").remove([path]);
+    if (error) console.error("Product image cleanup failed:", path);
+  } catch {
+    console.error("Product image cleanup must be retried:", path);
+  }
+}
 
-  if (!imageId || !imageUrl || !productId) {
-    throw new Error("Missing image information.");
+export async function beginProductImageUpload(productId: string, type: string, size: number) {
+  await requireAdmin();
+  if (!isProductImageType(type)) throw new Error("Choose a JPG, PNG, or WebP image.");
+  if (!Number.isSafeInteger(size) || size < 1 || size > imageUploadLimit) {
+    throw new Error("Choose an image no larger than 10 MB.");
   }
 
-  const { data: image, error: imageError } = await supabase
-    .from("product_images")
-    .select("is_featured")
-    .eq("id", imageId)
-    .single();
+  const product = await findProduct(productId);
+  const path = product.id + "/" + crypto.randomUUID() + "." + imageFormats[type];
+  const { data, error } = await supabase.storage.from("products")
+    .createSignedUploadUrl(path, { upsert: false });
+  if (error || !data) throw new Error("Unable to start the upload.");
+  return { path, token: data.token };
+}
 
-  if (imageError) {
-    throw new Error(imageError.message);
+export async function finalizeProductImageUpload(productId: string, path: string) {
+  await requireAdmin();
+  const product = await findProduct(productId);
+  if (!validUploadPath(path, product.id)) throw new Error("Invalid upload location.");
+
+  const storage = supabase.storage.from("products");
+  const { data: { publicUrl } } = storage.getPublicUrl(path);
+  const { data: existing, error: lookupError } = await supabase.from("product_images")
+    .select("id").eq("product_id", product.id).eq("image_url", publicUrl).limit(1);
+  if (lookupError) throw new Error("Unable to verify the image. Retry saving it.");
+  if (existing.length) {
+    refreshProductPages(product.slug);
+    return;
   }
 
-  const marker = "/storage/v1/object/public/products/";
-  const markerIndex = imageUrl.indexOf(marker);
+  const { data: file, error: downloadError } = await storage.download(path);
+  if (downloadError || !file) throw new Error("The uploaded file could not be read. Retry saving it.");
 
-  if (markerIndex === -1) {
-    throw new Error("Unable to determine the storage path.");
-  }
-
-  const storagePath = decodeURIComponent(
-    imageUrl.slice(markerIndex + marker.length)
-  );
-
-  const { error: storageError } = await supabase.storage
-    .from("products")
-    .remove([storagePath]);
-
-  if (storageError) {
-    throw new Error(storageError.message);
-  }
-
-  const { error: databaseError } = await supabase
-    .from("product_images")
-    .delete()
-    .eq("id", imageId);
-
-  if (databaseError) {
-    throw new Error(databaseError.message);
-  }
-
-  // If the featured image was deleted, make the first remaining image featured.
-  if (image.is_featured) {
-    const { data: nextImage, error: nextImageError } =
-      await supabase
-        .from("product_images")
-        .select("id")
-        .eq("product_id", productId)
-        .order("position", { ascending: true })
-        .limit(1)
-        .maybeSingle();
-
-    if (nextImageError) {
-      throw new Error(nextImageError.message);
-    }
-
-    if (nextImage) {
-      const { error: updateError } = await supabase
-        .from("product_images")
-        .update({
-          is_featured: true,
-        })
-        .eq("id", nextImage.id);
-
-      if (updateError) {
-        throw new Error(updateError.message);
-      }
+  let valid = false;
+  if (file.size > 0 && file.size <= imageUploadLimit && isProductImageType(file.type)) {
+    try {
+      const metadata = await sharp(Buffer.from(await file.arrayBuffer())).metadata();
+      valid = metadata.format === imageFormats[file.type] &&
+        path.endsWith("." + metadata.format) && metadata.width > 0 && metadata.height > 0 &&
+        metadata.width * metadata.height <= 50_000_000;
+    } catch {
+      valid = false;
     }
   }
+  if (!valid) {
+    await removeImageAsset(path);
+    return { rejected: true };
+  }
 
-  refreshProductPages(productSlug);
+  const { error, data: saved } = await supabase.rpc("register_store_product_image", {
+    p_product: product.id, p_url: publicUrl,
+  });
+  // Keep the uploaded asset when the database outcome may be ambiguous.
+  // The client retries finalization for the same path instead of uploading again.
+  if (error || !saved) throw new Error("The photo was uploaded but could not be saved. Retry saving it.");
+  refreshProductPages(product.slug);
+}
+
+async function saveImageSettings(formData: FormData, featured: boolean) {
+  const product = await findProduct(String(formData.get("productId") ?? ""));
+  const image = String(formData.get("imageId") ?? "");
+  const color = String(formData.get("color") ?? "").trim() || null;
+  const { data, error } = await supabase.rpc("update_store_product_image", {
+    p_product: product.id, p_image: image, p_set_featured: featured,
+    p_color: color, p_color_main: !!color && formData.get("colorMain") === "on",
+  });
+  if (error || !data) throw new Error("Unable to save image settings. Check the selected color.");
+  refreshProductPages(product.slug);
+}
+
+export async function setFeaturedProductImage(formData: FormData) {
+  await requireAdmin();
+  await saveImageSettings(formData, true);
+}
+
+export async function updateProductImage(formData: FormData) {
+  await requireAdmin();
+  await saveImageSettings(formData, false);
+}
+
+export async function deleteProductImage(formData: FormData) {
+  await requireAdmin();
+  const product = await findProduct(String(formData.get("productId") ?? ""));
+  const imageId = String(formData.get("imageId") ?? "");
+
+  const { data: image, error } = await supabase.from("product_images")
+    .delete().eq("id", imageId).eq("product_id", product.id)
+    .select("image_url").maybeSingle();
+  if (error) throw new Error("Unable to remove the image from the product.");
+  refreshProductPages(product.slug);
+  if (!image) return;
+
+  // Unlink first. A failed storage cleanup leaves an orphan, not a broken gallery.
+  try {
+    const url = new URL(image.image_url);
+    const marker = "/storage/v1/object/public/products/";
+    if (url.origin !== new URL(process.env.NEXT_PUBLIC_SUPABASE_URL!).origin ||
+        !url.pathname.startsWith(marker)) return;
+    const path = decodeURIComponent(url.pathname.slice(marker.length));
+    if (!validUploadPath(path.replace(/\.jpg$/i, ".jpeg"), product.id)) return;
+    const { data: references, error: referenceError } = await supabase.from("product_images")
+      .select("id").eq("image_url", image.image_url).limit(1);
+    if (!referenceError && !references.length) await removeImageAsset(path);
+  } catch {
+    console.error("Unlinked product image needs storage review:", imageId);
+  }
 }

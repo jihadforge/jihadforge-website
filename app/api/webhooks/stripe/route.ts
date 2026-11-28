@@ -4,7 +4,7 @@ import { processCheckoutSession } from "@/lib/stripe-order-handler";
 
 export const runtime = "nodejs";
 
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+import { getStripeKey } from "@/lib/stripe-config";
 
 const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -19,14 +19,16 @@ const supabaseAdmin = createClient(
 
 export async function POST(request: Request) {
   const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+  const stripeKey = getStripeKey();
 
-  if (!webhookSecret) {
+  if (!webhookSecret || !stripeKey) {
     return new Response(
       "Webhook secret is not configured",
       { status: 500 }
     );
   }
 
+  const stripe = new Stripe(stripeKey);
   const signature = request.headers.get("stripe-signature");
 
   if (!signature) {
@@ -56,6 +58,10 @@ export async function POST(request: Request) {
     );
   }
 
+  if (event.livemode !== /^(sk|rk)_live_/.test(stripeKey)) {
+    return new Response("Webhook mode mismatch", { status: 400 });
+  }
+
   if (event.type === "checkout.session.completed") {
     const session =
       event.data.object as Stripe.Checkout.Session;
@@ -73,19 +79,22 @@ export async function POST(request: Request) {
           eventSession.id
         );
 
-      if (session.status !== "expired") {
+      if (session.status !== "expired" || session.payment_status !== "unpaid") {
         return Response.json({
           received: true,
-          skipped: "session not expired",
+          skipped: "session not expired and unpaid",
         });
       }
 
-      const { error } = await supabaseAdmin.rpc(
-        "release_checkout_reservation",
-        {
-          p_stripe_session_id: session.id,
-        }
-      );
+      const reservationId = session.metadata?.reservationId ?? session.client_reference_id;
+      const fromSnapshot = session.metadata?.reservationSnapshot === "v1" && reservationId;
+      const { error } = fromSnapshot
+        ? await supabaseAdmin.rpc("release_store_expired_checkout", {
+            p_id: reservationId, p_session: session.id,
+          })
+        : await supabaseAdmin.rpc("release_checkout_reservation", {
+            p_stripe_session_id: session.id,
+          });
 
       if (error) {
         throw error;

@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import Stripe from "stripe";
+import { getStripeKey } from "@/lib/stripe-config";
+import { isCompletedCheckout } from "@/lib/payment-status";
+import { recoverShippingConfirmations } from "@/lib/shipping-confirmation";
+import { recoverOrderConfirmations } from "@/lib/order-confirmation";
 import { processCheckoutSession } from "@/lib/stripe-order-handler";
 
 export const runtime = "nodejs";
@@ -27,9 +31,9 @@ export async function GET(request: Request) {
   }
 
   try {
-    const stripe = new Stripe(
-      process.env.STRIPE_SECRET_KEY!
-    );
+    const key = getStripeKey();
+    if (!key) return NextResponse.json({ error: "Stripe is unavailable in this environment." }, { status: 503 });
+    const stripe = new Stripe(key);
 
     const supabase = createClient(
       process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -64,7 +68,7 @@ export async function GET(request: Request) {
             reservation.stripe_session_id
           );
 
-        if (session.status === "expired") {
+        if (session.status === "expired" && session.payment_status === "unpaid") {
           const { error: releaseError } =
             await supabase.rpc(
               "release_checkout_reservation",
@@ -82,10 +86,7 @@ export async function GET(request: Request) {
           continue;
         }
 
-        if (
-          session.status === "complete" &&
-          session.payment_status === "paid"
-        ) {
+        if (isCompletedCheckout(session)) {
           const result = await processCheckoutSession(
             session.id
           );
@@ -112,10 +113,23 @@ export async function GET(request: Request) {
       }
     }
 
+    const { data: abandoned, error: abandonedError } = await supabase.rpc("recover_unstarted_store_reservations");
+    if (abandonedError || typeof abandoned !== "number") failures++;
+    const abandonedReleased = typeof abandoned === "number" ? abandoned : 0;
+
+    const [confirmations, shipping] = await Promise.all([
+      recoverOrderConfirmations(supabase),
+      recoverShippingConfirmations(supabase),
+    ]);
+    failures += confirmations.failures + shipping.failures;
+
     return NextResponse.json(
       {
+        confirmationsRecovered: confirmations.recovered,
+        shippingConfirmationsRecovered: shipping.recovered,
         checked: reservations?.length ?? 0,
         released,
+        abandonedReleased,
         recovered,
         awaitingPayment,
         failures,

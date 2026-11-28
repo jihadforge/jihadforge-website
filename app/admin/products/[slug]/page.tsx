@@ -1,3 +1,4 @@
+import ProductImage from "@/app/components/ProductImage";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import {
@@ -10,11 +11,12 @@ import ProductForm from "./ProductForm";
 import {
   deleteProductImage,
   setFeaturedProductImage,
-  uploadProductImage,
+  updateProductImage,
 } from "../actions-images";
 import StatusBadge from "@/app/components/admin/StatusBadge";
 import { getDatabaseProduct } from "@/lib/products-db";
-import { updateVariantStock } from "./inventory-actions";
+import ProductImageUpload from "./ProductImageUpload";
+import { updateVariantStock, addVariant, editVariant } from "./inventory-actions";
 
 type ProductPageProps = {
   params: Promise<{
@@ -104,41 +106,7 @@ export default async function ProductPage({
             </div>
 
             <div className="p-6">
-              <form
-                action={uploadProductImage.bind(null, product.id)}
-                className="flex flex-col gap-4 sm:flex-row sm:items-end"
-              >
-                <input
-                  type="hidden"
-                  name="productSlug"
-                  value={product.slug}
-                />
-
-                <div className="flex-1">
-                  <label
-                    htmlFor="image"
-                    className="mb-2 block font-medium"
-                  >
-                    Choose image
-                  </label>
-
-                  <input
-                    id="image"
-                    name="image"
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    required
-                    className="block w-full rounded-lg border border-neutral-300 bg-white px-4 py-3"
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  className="rounded-lg bg-black px-6 py-3 font-semibold text-white transition hover:bg-neutral-800"
-                >
-                  Upload Image
-                </button>
-              </form>
+              <ProductImageUpload productId={product.id} />
 
               <p className="mt-3 text-sm text-neutral-500">
                 JPG, PNG, or WebP. Maximum file size: 10 MB.
@@ -155,11 +123,13 @@ export default async function ProductPage({
                       key={image.id}
                       className="overflow-hidden rounded-lg border border-neutral-200"
                     >
-                      <div className="aspect-square bg-neutral-100">
-                        <img
+                      <div className="relative aspect-square bg-neutral-100">
+                        <ProductImage
                           src={image.image_url}
+                          fill
+                          sizes="(min-width: 1024px) 230px, (min-width: 640px) 40vw, 90vw"
                           alt={`${product.name} product image`}
-                          className="h-full w-full object-cover"
+                          className="object-cover"
                         />
                       </div>
 
@@ -174,6 +144,27 @@ export default async function ProductPage({
                           </span>
                         ) : null}
                       </div>
+
+                      <form action={updateProductImage} className="space-y-2 border-t p-3">
+                        <input type="hidden" name="imageId" value={image.id} />
+                        <input type="hidden" name="productId" value={product.id} />
+                        <label className="block text-sm font-medium">
+                          Gallery color
+                          <select name="color" defaultValue={image.color ?? ""} className="mt-1 w-full rounded-lg border p-2">
+                            <option value="">All colors</option>
+                            {[...new Set([...product.product_variants.map((variant) => variant.color), ...(image.color ? [image.color] : [])])].map((color) => (
+                              <option key={color} value={color}>{color}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="flex items-center gap-2 text-sm">
+                          <input type="checkbox" name="colorMain" defaultChecked={image.is_color_main} />
+                          Use as main photo for this color
+                        </label>
+                        <button className="w-full rounded-lg border px-3 py-2 text-sm font-semibold hover:bg-neutral-100">
+                          Save image settings
+                        </button>
+                      </form>
 
                       {!image.is_featured ? (
                         <form
@@ -219,12 +210,6 @@ export default async function ProductPage({
                           type="hidden"
                           name="imageId"
                           value={image.id}
-                        />
-
-                        <input
-                          type="hidden"
-                          name="imageUrl"
-                          value={image.image_url}
                         />
 
                         <input
@@ -318,6 +303,32 @@ export default async function ProductPage({
               </h2>
             </div>
 
+            <form action={addVariant} className="space-y-4 border-b p-6">
+              <input type="hidden" name="productId" value={product.id} />
+              <h3 className="font-semibold">Add New Variant</h3>
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block text-sm font-medium">
+                  Size
+                  <input name="size" placeholder="M" required className="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2" />
+                </label>
+                <label className="block text-sm font-medium">
+                  Color
+                  <input name="color" placeholder="Black" required className="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2" />
+                </label>
+              </div>
+              <label className="block text-sm font-medium">
+                SKU (optional)
+                <input name="sku" placeholder="JF-BLK-M" className="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2" />
+              </label>
+              <label className="block text-sm font-medium">
+                Inventory Quantity
+                <input type="number" name="quantity" min="0" max="2147483647" step="1" defaultValue={0} required className="mt-1 w-full rounded-lg border border-neutral-300 px-3 py-2" />
+              </label>
+              <button type="submit" className="w-full rounded-lg bg-black px-4 py-3 font-semibold text-white hover:bg-neutral-800">
+                + Add Variant
+              </button>
+            </form>
+
             {product.product_variants.length === 0 ? (
               <div className="p-6 text-neutral-500">
                 No variants yet.
@@ -325,50 +336,48 @@ export default async function ProductPage({
             ) : (
               
 
-product.product_variants.map(
-  (variant: {
-    id: string;
-    color: string;
-    size: string;
-    inventory_quantity: number | null;
-  }) => (
-    <form
-      key={variant.id}
-      action={updateVariantStock}
-      className="flex items-center justify-between gap-4 border-b p-5 last:border-b-0"
-    >
-      <input type="hidden" name="variantId" value={variant.id} />
-      <input type="hidden" name="productId" value={product.id} />
-      <input type="hidden" name="productSlug" value={product.slug} />
-
-      <div>
-        <p className="font-semibold">{variant.color}</p>
-        <p className="text-sm text-neutral-500">
-          Size {variant.size}
-        </p>
-      </div>
-
-      <div className="flex items-center gap-2">
-        <input
-          type="number"
-          name="quantity"
-          min="0"
-          step="1"
-          required
-          defaultValue={variant.inventory_quantity ?? 0}
-          className="w-20 rounded-lg border border-neutral-300 px-3 py-2 text-center text-sm"
-        />
-
-        <button
-          type="submit"
-          className="rounded-lg bg-black px-3 py-2 text-sm font-semibold text-white hover:bg-neutral-800"
-        >
-          Save Stock
-        </button>
-      </div>
-    </form>
-  )
-)
+              product.product_variants.map((variant) => (
+                <div key={variant.id} className="space-y-4 border-b p-5 last:border-b-0">
+                  <form action={editVariant} className="grid gap-3 sm:grid-cols-2">
+                    <input type="hidden" name="variantId" value={variant.id} />
+                    <input type="hidden" name="productId" value={product.id} />
+                    <label className="text-sm font-medium">
+                      Size
+                      <input value={variant.size} readOnly className="mt-1 w-full rounded-lg border p-2" />
+                    </label>
+                    <label className="text-sm font-medium">
+                      Color
+                      <input value={variant.color} readOnly className="mt-1 w-full rounded-lg border p-2" />
+                    </label>
+                    <label className="text-sm font-medium">
+                      SKU
+                      <input name="sku" defaultValue={variant.sku ?? ""} maxLength={100} className="mt-1 w-full rounded-lg border p-2" />
+                    </label>
+                    <label className="flex items-center gap-2 self-end py-2 text-sm">
+                      <input type="checkbox" name="active" defaultChecked={variant.active} />
+                      Active on storefront
+                    </label>
+                    <input type="hidden" name="previousSku" value={variant.sku ?? ""} />
+                    <input type="hidden" name="previousActive" value={String(variant.active)} />
+                    <p className="text-xs text-neutral-500 sm:col-span-2">To change size or color, add a replacement variant and deactivate the old one after its reservations clear.</p>
+                    <button className="justify-self-start rounded-lg border px-3 py-2 text-sm font-semibold hover:bg-neutral-100">
+                      Save variant
+                    </button>
+                  </form>
+                  <form action={updateVariantStock} className="flex flex-wrap items-end gap-3">
+                    <input type="hidden" name="variantId" value={variant.id} />
+                    <input type="hidden" name="productId" value={product.id} />
+                    <input type="hidden" name="originalQuantity" value={variant.inventory_quantity ?? 0} />
+                    <label className="text-sm font-medium">
+                      Stock
+                      <input type="number" name="quantity" min="0" max="2147483647" step="1" required defaultValue={variant.inventory_quantity ?? 0} className="mt-1 block w-24 rounded-lg border p-2" />
+                    </label>
+                    <button className="rounded-lg bg-black px-3 py-2 text-sm font-semibold text-white hover:bg-neutral-800">
+                      Save stock
+                    </button>
+                  </form>
+                </div>
+              ))
             )}
           </div>
         </div>

@@ -1,18 +1,22 @@
 "use client";
 
+import ProductImage from "@/app/components/ProductImage";
 import Link from "next/link";
-import { FormEvent, useState } from "react";
+import { FormEvent, useRef, useState } from "react";
 
-import { useCart } from "../CartProvider";
+import { useCartInventory } from "../useCartInventory";
+import { formatPrice, usShippingAmount } from "@/lib/storefront-product";
 
 type CheckoutResponse = {
   url?: string;
+  sessionId?: string;
   error?: string;
 };
 
 export default function CheckoutPage() {
-  const { items, subtotal } = useCart();
+  const { items, subtotal, canCheckout, inventoryError, unsupportedCurrency, hasUnavailableItems, loading, refreshInventory } = useCartInventory();
 
+  const attempt = useRef<{ fingerprint: string; id: string } | null>(null);
   const [email, setEmail] = useState("");
   const [isRedirecting, setIsRedirecting] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
@@ -20,7 +24,7 @@ export default function CheckoutPage() {
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
-    if (items.length === 0 || isRedirecting) {
+    if (!canCheckout || isRedirecting) {
       return;
     }
 
@@ -28,20 +32,18 @@ export default function CheckoutPage() {
     setErrorMessage("");
 
     try {
+      const checkoutItems = items.map(({ productId, size, color, quantity }) => ({
+        productId, size, color, quantity,
+      }));
+      const fingerprint = JSON.stringify([email.trim().toLowerCase(), checkoutItems]);
+      if (attempt.current?.fingerprint !== fingerprint) {
+        attempt.current = { fingerprint, id: crypto.randomUUID() };
+      }
+
       const response = await fetch("/api/checkout", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          email,
-          items: items.map((item) => ({
-            productId: item.productId,
-            size: item.size,
-            color: item.color,
-            quantity: item.quantity,
-          })),
-        }),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, items: checkoutItems, attemptId: attempt.current.id }),
       });
 
       const data = (await response.json()) as CheckoutResponse;
@@ -54,11 +56,7 @@ export default function CheckoutPage() {
   throw new Error("Stripe did not return a checkout URL.");
 }
 
-const stripeUrl = new URL(data.url);
-const sessionId = stripeUrl.pathname
-  .split("/")
-  .filter(Boolean)
-  .pop();
+const { sessionId } = data;
 
 if (!sessionId || !sessionId.startsWith("cs_")) {
   throw new Error("Stripe did not return a valid checkout session.");
@@ -200,17 +198,19 @@ window.location.assign(data.url);
                   className="flex gap-4 py-5"
                 >
                   {item.image ? (
-                    <div className="relative h-24 w-20 shrink-0 border border-white/10 bg-black p-2">
-                     <img
-  src={item.image}
-  alt={item.name}
-  className="h-full w-full object-cover"
-/>
+                    <div className="relative h-24 w-20 shrink-0 border border-white/10 bg-black">
+                      <ProductImage
+                        src={item.image}
+                        alt={item.name}
+                        fill
+                        sizes="80px"
+                        className="object-cover"
+                      />
                     </div>
                   ) : null}
 
                   <div className="min-w-0 flex-1">
-                    <h3 className="font-bold uppercase">{item.name}</h3>
+                    <h3 className="break-words font-bold uppercase">{item.name}</h3>
 
                     <p className="mt-1 text-sm text-white/40">
                       Size: {item.size}
@@ -226,7 +226,7 @@ window.location.assign(data.url);
                   </div>
 
                   <p className="shrink-0 font-semibold">
-                    ${(item.price * item.quantity).toFixed(2)}
+                    {formatPrice(item.price * item.quantity, item.currency)}
                   </p>
                 </div>
               ))}
@@ -234,17 +234,29 @@ window.location.assign(data.url);
 
             <div className="mt-6 flex items-center justify-between text-lg">
               <span className="font-bold uppercase">Subtotal</span>
-              <span className="font-bold">${subtotal.toFixed(2)}</span>
+              <span className="font-bold">{subtotal}</span>
             </div>
 
             <p className="mt-3 text-sm leading-6 text-white/35">
-              Shipping and taxes, when applicable, will be shown on Stripe
-              before payment.
+              Standard U.S. shipping is {formatPrice(usShippingAmount / 100)}. Stripe shows the final total,
+              including any applicable tax and discounts, before you confirm.
             </p>
 
+            {(loading || inventoryError || hasUnavailableItems || unsupportedCurrency) && (
+              <p className="mt-4 text-sm text-white/65" role="status">
+                {loading ? "Checking stock and prices..." : inventoryError ||
+                  (unsupportedCurrency ? "U.S. checkout currently supports USD products only." :
+                    "Some items are unavailable in the requested quantity. Update your cart to continue.")}
+              </p>
+            )}
+            {inventoryError && (
+              <button type="button" onClick={refreshInventory} className="mt-3 text-sm underline">
+                Check stock again
+              </button>
+            )}
             <button
               type="submit"
-              disabled={isRedirecting}
+              disabled={isRedirecting || !canCheckout}
               className="mt-7 w-full bg-white px-6 py-4 text-sm font-bold uppercase tracking-[0.17em] text-black transition enabled:hover:bg-white/80 disabled:cursor-not-allowed disabled:bg-white/40"
             >
               {isRedirecting ? "Redirecting to Stripe..." : "Continue to payment"}

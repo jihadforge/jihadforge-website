@@ -1,6 +1,9 @@
 
 "use client";
 
+import Image from "next/image";
+import brandLogo from "@/public/brand/jf-logo-white.png";
+import ProductImage from "@/app/components/ProductImage";
 import Link from "next/link";
 import {
   useCallback,
@@ -10,7 +13,7 @@ import {
   useState,
 } from "react";
 
-import { PRODUCTS } from "@/lib/products";
+import { formatPrice, normalizeColor } from "@/lib/storefront-product";
 import { useCart } from "../../CartProvider";
 
 type ProductImage = {
@@ -31,26 +34,41 @@ type ProductVariant = {
 };
 
 type ProductClientProps = {
+  product: {
+    slug: string;
+    name: string;
+    description: string | null;
+    price: number;
+    currency: string;
+  };
   images: ProductImage[];
   variants: ProductVariant[];
 };
 
-const sizes = ["S", "M", "L", "XL"];
+function imagesForColor(images: ProductImage[], color: string) {
+  const matches = images.filter((image) =>
+    !image.color || normalizeColor(image.color) === normalizeColor(color)
+  );
+  return matches.length ? matches : images;
+}
 
-const colors = [
-  { name: "Black", hex: "#000000" },
-  { name: "Sand", hex: "#E7CCAA" },
-  { name: "Grey", hex: "#B8B8B8" },
-  { name: "Olive Green", hex: "#667047" },
-];
+const swatches: Record<string, string> = {
+  black: "#000000",
+  sand: "#E7CCAA",
+  grey: "#B8B8B8",
+  "olive green": "#667047",
+};
 
-const product = PRODUCTS["awrah-forge-shorts"];
-
-function normalizeColor(color: string | null) {
-  return (color ?? "").trim().toLowerCase().replace("gray", "grey");
+function sortOption(a: string, b: string, preferredOrder: string[]) {
+  const rank = (value: string) => {
+    const index = preferredOrder.indexOf(value);
+    return index === -1 ? preferredOrder.length : index;
+  };
+  return rank(a) - rank(b) || a.localeCompare(b);
 }
 
 export default function ProductClient({
+  product,
   images,
   variants,
 }: ProductClientProps) {
@@ -60,6 +78,17 @@ export default function ProductClient({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [addedToCart, setAddedToCart] = useState(false);
 
+  const isAwrahShorts = product.slug === "awrah-forge-shorts";
+  const sizes = [...new Set(variants.map((variant) => variant.size))];
+  const colors = [...new Set(variants.map((variant) => variant.color))];
+
+  if (isAwrahShorts) {
+    const sizeOrder = ["S", "M", "L", "XL"];
+    const colorOrder = Object.keys(swatches);
+    sizes.sort((a, b) => sortOption(a, b, sizeOrder));
+    colors.sort((a, b) => sortOption(normalizeColor(a), normalizeColor(b), colorOrder));
+  }
+
   const touchStartX = useRef<number | null>(null);
 
   const galleryImages = useMemo(() => {
@@ -67,11 +96,7 @@ export default function ProductClient({
       return images;
     }
 
-    return images.filter(
-      (image) =>
-        normalizeColor(image.color) ===
-        normalizeColor(selectedColor)
-    );
+    return imagesForColor(images, selectedColor);
   }, [images, selectedColor]);
 
   const mainImage = useMemo(() => {
@@ -93,7 +118,7 @@ export default function ProductClient({
   (variant) =>
     variant.active &&
     variant.size === selectedSize &&
-    normalizeColor(variant.color) === normalizeColor(selectedColor)
+    variant.color === selectedColor
 );
 
 const remainingStock = selectedVariant?.inventory_quantity ?? 0;
@@ -112,7 +137,7 @@ function isSizeAvailable(size: string) {
     (variant) =>
       variant.active &&
       variant.size === size &&
-      normalizeColor(variant.color) === normalizeColor(selectedColor) &&
+      variant.color === selectedColor &&
       variant.inventory_quantity > 0
   );
 }
@@ -158,13 +183,13 @@ function isSizeAvailable(size: string) {
   }, [isFullscreen, changeImage]);
 
   function selectColor(color: string) {
-    const matchingImages = images.filter(
-      (image) =>
-        normalizeColor(image.color) === normalizeColor(color)
-    );
+    const matchingImages = imagesForColor(images, color);
 
-    const frontIndex = matchingImages.findIndex(
-      (image) => image.is_color_main
+    const mainIndex = matchingImages.findIndex((image) =>
+      image.is_color_main && normalizeColor(image.color) === normalizeColor(color)
+    );
+    const frontIndex = mainIndex >= 0 ? mainIndex : matchingImages.findIndex((image) =>
+      normalizeColor(image.color) === normalizeColor(color)
     );
 
     setSelectedColor(color);
@@ -173,7 +198,7 @@ function isSizeAvailable(size: string) {
     (variant) =>
       variant.active &&
       variant.size === currentSize &&
-      normalizeColor(variant.color) === normalizeColor(color) &&
+      variant.color === color &&
       variant.inventory_quantity > 0
   );
 
@@ -184,26 +209,20 @@ function isSizeAvailable(size: string) {
   }
 
   function handleAddToCart() {
-    if (
-  !selectedSize ||
-  !selectedColor ||
-  !selectedVariant ||
-  remainingStock <= 0
-) {
-  return;
-}
+    if (!selectedVariant || remainingStock <= 0) return;
 
     const colorMainImage =
       galleryImages.find((image) => image.is_color_main)
         ?.image_url ??
       galleryImages[0]?.image_url ??
-      product.image;
+      images[0]?.image_url;
 
     addItem({
-      id: product.id,
-      productId: product.id,
+      id: product.slug,
+      productId: product.slug,
       name: product.name,
       price: product.price,
+      currency: product.currency,
       size: selectedSize,
       color: selectedColor,
       quantity: 1,
@@ -261,17 +280,19 @@ function isSizeAvailable(size: string) {
                 <button
                   type="button"
                   onClick={() => setIsFullscreen(true)}
-                  className="h-full w-full cursor-zoom-in"
+                  className="relative h-full w-full cursor-zoom-in"
                   aria-label="Open full-screen product image"
                 >
-                  <img
+                  <ProductImage
                     src={currentImageUrl}
+                    fill
+                    sizes="(min-width: 1024px) 55vw, 100vw"
                     alt={`${product.name} ${selectedColor}`}
-                    className="h-full w-full object-cover"
+                    className="object-cover"
                   />
                 </button>
               ) : (
-                <ProductPlaceholder />
+                isAwrahShorts ? <ProductPlaceholder /> : <p className="text-sm text-white/40">Image coming soon</p>
               )}
 
               {galleryImages.length > 1 && (
@@ -322,10 +343,12 @@ function isSizeAvailable(size: string) {
                         : "border-white/15 hover:border-white/60"
                     }`}
                   >
-                    <img
+                    <ProductImage
                       src={image.image_url}
+                      fill
+                      sizes="(min-width: 640px) 15vw, 25vw"
                       alt=""
-                      className="h-full w-full object-cover"
+                      className="object-cover"
                     />
                   </button>
                 ))}
@@ -335,20 +358,21 @@ function isSizeAvailable(size: string) {
 
           <div className="lg:sticky lg:top-10">
             <p className="text-xs font-bold uppercase tracking-[0.35em] text-white/35">
-              Flagship Product
+              {isAwrahShorts ? "Flagship Product" : "JihadForge"}
             </p>
 
-            <h1 className="mt-5 text-5xl font-bold uppercase leading-[0.9] tracking-[-0.04em] sm:text-7xl">
+            <h1 className="mt-5 break-words text-5xl font-bold uppercase leading-[0.9] tracking-[-0.04em] sm:text-7xl">
               {product.name}
             </h1>
 
             <p className="mt-6 text-2xl font-semibold">
-              ${product.price.toFixed(2)}
+              {formatPrice(product.price, product.currency)}
             </p>
 
             <p className="mt-7 max-w-xl text-lg leading-8 text-white/50">
-              Modest-performance shorts engineered for training,
-              running, swimming, and everyday movement.
+              {product.description ?? (isAwrahShorts
+                ? "Modest-performance shorts engineered for training, running, swimming, and everyday movement."
+                : null)}
             </p>
 
             <div className="mt-10">
@@ -390,22 +414,30 @@ function isSizeAvailable(size: string) {
                 Select color
               </p>
 
-              <div className="mt-4 flex items-center gap-5">
+              <div className="mt-4 flex flex-wrap items-center gap-5">
                 {colors.map((color) => (
                   <button
-                    key={color.name}
+                    key={color}
                     type="button"
-                    title={color.name}
-                    aria-label={`Select ${color.name}`}
-                    aria-pressed={selectedColor === color.name}
-                    onClick={() => selectColor(color.name)}
-                    className={`relative h-11 w-11 rounded-full border-2 transition duration-200 ${
-                      selectedColor === color.name
+                    title={color}
+                    aria-label={`Select ${color}`}
+                    aria-pressed={selectedColor === color}
+                    onClick={() => selectColor(color)}
+                    className={`relative min-h-11 rounded-full border-2 px-3 text-sm transition duration-200 ${Object.hasOwn(swatches, normalizeColor(color)) ? "w-11" : ""} ${
+                      selectedColor === color
                         ? "scale-110 border-white ring-2 ring-white/30 ring-offset-4 ring-offset-[#080808]"
                         : "border-white/20 hover:scale-105 hover:border-white/60"
                     }`}
-                    style={{ backgroundColor: color.hex }}
-                  />
+                    style={{
+                      backgroundColor: Object.hasOwn(swatches, normalizeColor(color))
+                        ? swatches[normalizeColor(color)]
+                        : undefined,
+                    }}
+                  >
+                    <span className={Object.hasOwn(swatches, normalizeColor(color)) ? "sr-only" : undefined}>
+                      {color}
+                    </span>
+                  </button>
                 ))}
               </div>
 
@@ -434,7 +466,7 @@ function isSizeAvailable(size: string) {
 }
               className="mt-10 w-full bg-white px-7 py-4 text-sm font-bold uppercase tracking-[0.18em] text-black transition enabled:hover:bg-[#c8c8c8] disabled:cursor-not-allowed disabled:bg-white/20 disabled:text-white/35 sm:w-auto"
             >
-              {!selectedSize
+              {variants.length === 0 ? "Unavailable" : !selectedSize
                 ? "Select a size"
                 : !selectedColor
                   ? "Select a color"
@@ -445,7 +477,7 @@ function isSizeAvailable(size: string) {
                 : "Add to cart"}
             </button>
 
-            <div className="mt-10 border-t border-white/10 pt-7">
+            {isAwrahShorts && <div className="mt-10 border-t border-white/10 pt-7">
               <h2 className="text-lg font-bold uppercase">
                 Product details
               </h2>
@@ -455,7 +487,7 @@ function isSizeAvailable(size: string) {
                 restricting movement. Built for workouts,
                 outdoor activity, swimming, and everyday wear.
               </p>
-            </div>
+            </div>}
           </div>
         </section>
       </div>
@@ -478,11 +510,15 @@ function isSizeAvailable(size: string) {
             ×
           </button>
 
-          <img
-            src={currentImageUrl}
+          <div className="pointer-events-none absolute inset-[5%]">
+            <ProductImage
+              src={currentImageUrl}
+              fill
+              unoptimized
             alt={`${product.name} ${selectedColor}`}
-            className="max-h-[90vh] max-w-[90vw] object-contain"
-          />
+              className="object-contain"
+            />
+          </div>
 
           {galleryImages.length > 1 && (
             <>
@@ -524,10 +560,10 @@ function ProductPlaceholder() {
 
       <div className="absolute bottom-0 right-0 h-[86%] w-[47%] skew-x-[4deg] border border-white/10 bg-gradient-to-b from-[#242424] to-[#0d0d0d]" />
 
-      <img
-        src={product.image}
+      <Image
+        src={brandLogo}
         alt="JihadForge logo on Awrah Forge Shorts"
-        className="absolute bottom-[14%] left-[10%] z-10 w-16 opacity-75"
+        className="absolute bottom-[14%] left-[10%] z-10 h-auto w-16 opacity-75"
       />
     </div>
   );

@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 export const metadata = {
+  alternates: { canonical: "/returns" },
   title: "Returns & Exchanges | JihadForge",
   description:
     "Learn about JihadForge's 30-day return policy, size exchanges, and refunds.",
@@ -38,7 +39,7 @@ export default function ReturnsPage() {
             <p className="leading-8 text-neutral-300">
               We want you to be confident in every JihadForge
               purchase. If your item arrives damaged, defective,
-              or incorrect, we'll work with you to make it right.
+              or incorrect, we&apos;ll work with you to make it right.
             </p>
           </section>
 
@@ -67,7 +68,7 @@ export default function ReturnsPage() {
                 support@jihadforge.com
               </a>{" "}
               with your order number and reason for the return.
-              We'll provide instructions and the appropriate
+              We&apos;ll provide instructions and the appropriate
               return address.
             </p>
           </section>
@@ -108,7 +109,7 @@ export default function ReturnsPage() {
             </h2>
             <p className="leading-8 text-neutral-300">
               After receiving and inspecting your returned item,
-              we'll confirm whether your refund is approved.
+              we&apos;ll confirm whether your refund is approved.
               Approved refunds are issued to the original
               payment method within 5 business days after
               receiving and inspecting the item.

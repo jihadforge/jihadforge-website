@@ -3,6 +3,10 @@
     {
       "path": "/api/inventory-recovery",
       "schedule": "0 0 * * *"
+    },
+    {
+      "path": "/api/order-confirmation-recovery",
+      "schedule": "0 12 * * *"
     }
   ]
 }

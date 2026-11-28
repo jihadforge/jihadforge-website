@@ -103,7 +103,7 @@ export default async function AnalyticsPage() {
 
         <p className="mt-2 text-neutral-500">
           Revenue and order statistics based on your
-          store's recorded orders.
+          store&apos;s recorded orders.
         </p>
 
         <div className="mt-6 flex flex-wrap gap-4">

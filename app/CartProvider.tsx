@@ -10,13 +10,14 @@ import {
   type ReactNode,
 } from "react";
 
-import { PRODUCTS, type ProductId } from "@/lib/products";
+import { findProductVariant } from "@/lib/storefront-product";
 
 export type CartItem = {
   id: string;
-  productId: ProductId;
+  productId: string;
   name: string;
   price: number;
+  currency?: string;
   size: string;
   color: string;
   quantity: number;
@@ -26,7 +27,6 @@ export type CartItem = {
 type CartContextType = {
   items: CartItem[];
   cartCount: number;
-  subtotal: number;
   cartLoaded: boolean;
   addItem: (item: CartItem) => void;
   removeItem: (id: string, size: string, color: string) => void;
@@ -41,10 +41,6 @@ type CartContextType = {
 };
 
 const CartContext = createContext<CartContextType | undefined>(undefined);
-
-function isProductId(value: string): value is ProductId {
-  return value in PRODUCTS;
-}
 
 function restoreCart(savedCart: string): CartItem[] {
   const parsedCart: unknown = JSON.parse(savedCart);
@@ -76,6 +72,7 @@ function restoreCart(savedCart: string): CartItem[] {
       color: unknown;
       quantity: unknown;
       image?: unknown;
+      currency?: unknown;
     };
 
     if (
@@ -85,6 +82,9 @@ function restoreCart(savedCart: string): CartItem[] {
       typeof candidate.size !== "string" ||
       typeof candidate.color !== "string" ||
       typeof candidate.quantity !== "number" ||
+      !Number.isFinite(candidate.price) ||
+      candidate.price < 0 ||
+      !Number.isSafeInteger(candidate.quantity) ||
       candidate.quantity < 1
     ) {
       return [];
@@ -95,25 +95,24 @@ function restoreCart(savedCart: string): CartItem[] {
         ? candidate.productId
         : candidate.id;
 
-    if (!isProductId(possibleProductId)) {
+    if (!possibleProductId.trim()) {
       return [];
     }
 
-    const product = PRODUCTS[possibleProductId];
-
     return [
       {
-        id: product.id,
-        productId: product.id,
-        name: product.name,
-        price: product.price,
+        id: possibleProductId,
+        productId: possibleProductId,
+        name: candidate.name,
+        price: candidate.price,
+        currency: typeof candidate.currency === "string" && /^[a-z]{3}$/i.test(candidate.currency) ? candidate.currency : "usd",
         size: candidate.size,
         color: candidate.color,
         quantity: Math.floor(candidate.quantity),
         image:
           typeof candidate.image === "string"
             ? candidate.image
-            : product.image,
+            : undefined,
       },
     ];
   });
@@ -149,20 +148,16 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
   function addItem(newItem: CartItem) {
     setItems((currentItems) => {
-      const existingItem = currentItems.find(
-        (item) =>
-          item.productId === newItem.productId &&
-          item.size === newItem.size &&
-          item.color === newItem.color
+      const existingItem = findProductVariant(
+        currentItems.filter((item) => item.productId === newItem.productId),
+        newItem
       );
 
       if (existingItem) {
         return currentItems.map((item) =>
-          item.productId === newItem.productId &&
-          item.size === newItem.size &&
-          item.color === newItem.color
+          item === existingItem
             ? {
-                ...item,
+                ...newItem,
                 quantity: item.quantity + newItem.quantity,
               }
             : item
@@ -249,21 +244,11 @@ export function CartProvider({ children }: { children: ReactNode }) {
     [items]
   );
 
-  const subtotal = useMemo(
-    () =>
-      items.reduce(
-        (total, item) => total + item.price * item.quantity,
-        0
-      ),
-    [items]
-  );
-
   return (
     <CartContext.Provider
       value={{
         items,
         cartCount,
-        subtotal,
         cartLoaded,
         addItem,
         removeItem,

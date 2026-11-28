@@ -1,103 +1,18 @@
 
 "use client";
 
+import ProductImage from "@/app/components/ProductImage";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { formatPrice, usShippingAmount } from "@/lib/storefront-product";
 import { useCart } from "../CartProvider";
-
-type InventoryVariant = {
-  size: string;
-  color: string;
-  inventory_quantity: number;
-  active: boolean;
-  products: {
-    slug: string;
-    status: string;
-  };
-};
-
-function normalizeColor(value: string) {
-  return value.trim().toLowerCase().replace("gray", "grey");
-}
+import { useCartInventory } from "../useCartInventory";
 
 export default function CartPage() {
+  const { updateQuantity, removeItem, clearCart } = useCart();
   const {
-    items,
-    subtotal,
-    updateQuantity,
-    removeItem,
-    clearCart,
-  } = useCart();
-
-  const [variants, setVariants] = useState<InventoryVariant[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [inventoryError, setInventoryError] = useState("");
-
-  const refreshInventory = useCallback(async () => {
-    setLoading(true);
-    setInventoryError("");
-
-    try {
-      const response = await fetch("/api/inventory", {
-        cache: "no-store",
-      });
-
-      if (!response.ok) {
-        throw new Error("Unable to check inventory.");
-      }
-
-      const data = await response.json();
-
-      if (!Array.isArray(data.variants)) {
-        throw new Error("Invalid inventory response.");
-      }
-
-      setVariants(data.variants);
-    } catch {
-      setInventoryError(
-        "Unable to check current stock. Please try again."
-      );
-      setVariants([]);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void refreshInventory();
-  }, [refreshInventory]);
-
-  function getAvailableStock(
-    productId: string,
-    size: string,
-    color: string
-  ) {
-    const variant = variants.find(
-      (entry) =>
-        entry.active &&
-        entry.products?.slug === productId &&
-        entry.size === size &&
-        normalizeColor(entry.color) === normalizeColor(color)
-    );
-
-    return Math.max(0, variant?.inventory_quantity ?? 0);
-  }
-
-  const hasUnavailableItems = items.some((item) => {
-    const stock = getAvailableStock(
-      item.productId,
-      item.size,
-      item.color
-    );
-
-    return item.quantity > stock;
-  });
-
-  const canCheckout =
-    !loading &&
-    !inventoryError &&
-    items.length > 0 &&
-    !hasUnavailableItems;
+    items, subtotal, loading, inventoryError, refreshInventory,
+    hasUnavailableItems, unsupportedCurrency, canCheckout,
+  } = useCartInventory();
 
   return (
     <main className="min-h-screen bg-[#080808] text-white">
@@ -142,11 +57,7 @@ export default function CartPage() {
           <div className="mt-12 grid gap-12 lg:grid-cols-[2fr_1fr]">
             <div className="space-y-6">
               {items.map((item) => {
-                const stock = getAvailableStock(
-                  item.productId,
-                  item.size,
-                  item.color
-                );
+                const stock = item.stock;
 
                 const unavailable =
                   !loading &&
@@ -164,14 +75,16 @@ export default function CartPage() {
                     key={`${item.id}-${item.size}-${item.color}`}
                     className="flex flex-col gap-6 rounded-xl border border-white/10 p-6 sm:flex-row"
                   >
-                    <div className="h-40 w-full shrink-0 overflow-hidden bg-[#151515] sm:h-36 sm:w-32">
-                      <img
+                    <div className="relative h-40 w-full shrink-0 overflow-hidden bg-[#151515] sm:h-36 sm:w-32">
+                      <ProductImage
+                        fill
+                        sizes="(min-width: 640px) 128px, 100vw"
                         src={
                           item.image ||
                           "/brand/jf-logo-white.png"
                         }
                         alt={item.name}
-                        className="h-full w-full object-cover"
+                        className="object-cover"
                       />
                     </div>
 
@@ -195,7 +108,7 @@ export default function CartPage() {
                       </p>
 
                       <p className="mt-3 text-lg font-semibold">
-                        ${item.price.toFixed(2)}
+                        {formatPrice(item.price, item.currency)}
                       </p>
 
                       {!loading && !inventoryError && (
@@ -281,20 +194,25 @@ export default function CartPage() {
 
               <div className="mt-8 flex justify-between text-white/70">
                 <span>Subtotal</span>
-                <span>${subtotal.toFixed(2)}</span>
+                <span>{subtotal}</span>
               </div>
 
               <div className="mt-3 flex justify-between gap-6 text-white/70">
-                <span>Shipping</span>
+                <span>U.S. shipping</span>
                 <span className="text-right">
-                  Calculated at checkout
+                  {formatPrice(usShippingAmount / 100)}
                 </span>
               </div>
 
-              <div className="mt-8 flex justify-between border-t border-white/10 pt-6 text-xl font-bold">
-                <span>Total</span>
-                <span>${subtotal.toFixed(2)}</span>
-              </div>
+              <p className="mt-5 border-t border-white/10 pt-4 text-sm text-white/60">
+                Stripe shows the final total with tax and discounts before payment.
+              </p>
+
+              {unsupportedCurrency && (
+                <p className="mt-4 text-sm text-white/65">
+                  U.S. checkout currently supports USD products only.
+                </p>
+              )}
 
               {inventoryError && (
                 <p className="mt-5 text-sm text-red-400">

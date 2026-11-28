@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 export const metadata = {
+  alternates: { canonical: "/shipping" },
   title: "Shipping Policy | JihadForge",
   description:
     "Learn about JihadForge shipping rates, processing times, and delivery estimates.",
@@ -98,7 +99,7 @@ export default function ShippingPage() {
             </h2>
             <p className="leading-8 text-neutral-300">
               If your package appears lost or significantly
-              delayed, please contact us. We'll work with
+              delayed, please contact us. We&apos;ll work with
               the shipping carrier to investigate the issue
               and assist with a resolution.
             </p>

@@ -1,6 +1,7 @@
 import "server-only";
 
 import { createClient } from "@supabase/supabase-js";
+import { settledPaymentStatuses } from "@/lib/payment-status";
 
 const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -14,6 +15,7 @@ const supabaseAdmin = createClient(
 );
 
 export type OrderItem = {
+  variantId?: string | null;
   productId: string | null;
   name: string | null;
   size: string | null;
@@ -21,6 +23,7 @@ export type OrderItem = {
   quantity: number | null;
   unit_amount: number | null;
   total_amount: number | null;
+  discount_amount?: number | null;
   currency: string | null;
 };
 
@@ -53,10 +56,14 @@ export type Order = {
   shipping_address: ShippingAddress | null;
   shipping_carrier: string | null;
   tracking_number: string | null;
+  shipping_email_payload?: { carrier: string; tracking: string; recipient: string } | null;
+  shipping_email_sent_at?: string | null;
+  shipping_email_retry_until?: string | null;
 
   items: OrderItem[] | null;
 
   subtotal_amount: number | null;
+  discount_amount?: number | null;
   shipping_amount: number | null;
   tax_amount: number | null;
   total_amount: number | null;
@@ -85,16 +92,31 @@ export async function getOrders(): Promise<Order[]> {
   return (data ?? []) as Order[];
 }
 
+export async function getOrder(id: string): Promise<Order | null> {
+  const { data, error } = await supabaseAdmin.from("orders")
+    .select("*")
+    .eq("id", id)
+    .maybeSingle();
+  if (error?.code === "22P02") return null;
+  if (error) throw new Error("Unable to retrieve order.");
+  return data as Order | null;
+}
+
 export async function updateOrderStatus(
   id: string,
   status: FulfillmentStatus
 ) {
-  const { error } = await supabaseAdmin
+  const update = supabaseAdmin
     .from("orders")
     .update({
       fulfillment_status: status,
     })
     .eq("id", id);
+  if (status === "shipped" || status === "delivered") {
+    update.eq("inventory_deducted", true)
+      .in("payment_status", [...settledPaymentStatuses]);
+  }
+  const { data, error } = await update.select("id").maybeSingle();
 
   if (error) {
     console.error(
@@ -106,30 +128,15 @@ export async function updateOrderStatus(
       "Unable to update order status."
     );
   }
+  if (!data) {
+    throw new Error("Order not found or payment and inventory are not confirmed.");
+  }
 }
 
-export async function updateOrderTracking(
-  id: string,
-  shippingCarrier: string,
-  trackingNumber: string
-) {
-  const { error } = await supabaseAdmin
-    .from("orders")
-    .update({
-      shipping_carrier: shippingCarrier,
-      tracking_number: trackingNumber,
-      fulfillment_status: "shipped",
-    })
-    .eq("id", id);
-
-  if (error) {
-    console.error(
-      "Unable to update order tracking:",
-      error
-    );
-
-    throw new Error(
-      "Unable to update order tracking."
-    );
-  }
+export async function updateOrderTracking(id: string, carrier: string, tracking: string) {
+  const { error, data } = await supabaseAdmin.rpc("queue_store_shipment", {
+    p_id: id, p_carrier: carrier, p_tracking: tracking,
+  });
+  if (error || !data) throw new Error("Unable to save tracking for an unfulfilled or unpaid order.");
+  return supabaseAdmin;
 }

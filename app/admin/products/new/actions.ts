@@ -1,5 +1,7 @@
 "use server";
 
+import { requireAdmin } from "@/lib/admin-auth";
+
 import { redirect } from "next/navigation";
 import { createClient } from "@supabase/supabase-js";
 
@@ -15,6 +17,7 @@ const supabaseAdmin = createClient(
 );
 
 export async function createProduct(formData: FormData) {
+  await requireAdmin();
   const name = String(formData.get("name") ?? "").trim();
   const slug = String(formData.get("slug") ?? "")
     .trim()
@@ -25,7 +28,7 @@ export async function createProduct(formData: FormData) {
   const price = Number(formData.get("price"));
   const status = String(formData.get("status") ?? "draft").toLowerCase();
 
-  if (!name || !slug || !Number.isFinite(price) || price < 0) {
+  if (!name || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || slug.length > 200 || !String(formData.get("price") ?? "").trim() || !Number.isFinite(price) || price < 0 || price > 999999.99) {
     throw new Error("Please enter a valid name, slug, and price.");
   }
 

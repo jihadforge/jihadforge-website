@@ -1,14 +1,13 @@
 import type { NextConfig } from "next";
+import { productImagePattern } from "./lib/product-image-pattern";
+import { assertProductionConfiguration } from "./lib/production-config";
+
+assertProductionConfiguration(process.env);
 
 const nextConfig: NextConfig = {
+  ...(process.env.JIHADFORGE_STAGING === "1" ? { distDir: ".next/staging" } : {}),
   images: {
-    remotePatterns: [
-      {
-        protocol: "https",
-        hostname: "mnzruqaysnusoervzzqoo.supabase.co",
-        pathname: "/storage/v1/object/public/products/**",
-      },
-    ],
+    remotePatterns: [productImagePattern],
   },
 };
 

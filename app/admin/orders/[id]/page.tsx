@@ -13,7 +13,7 @@ import {
 
 import StatusBadge from "@/app/components/admin/StatusBadge";
 import {
-  getOrders,
+  getOrder,
   type OrderItem,
 } from "@/lib/orders-db";
 import {
@@ -41,12 +41,7 @@ export default async function OrderDetailsPage({
   params,
 }: OrderDetailsPageProps) {
   const { id } = await params;
-  const orders = await getOrders();
-
-  const order = orders.find(
-    (currentOrder) =>
-      String(currentOrder.id) === id
-  );
+  const order = await getOrder(id);
 
   if (!order) {
     notFound();
@@ -243,6 +238,13 @@ export default async function OrderDetailsPage({
                 </span>
               </div>
 
+              {(order.discount_amount ?? 0) > 0 && (
+                <div className="flex items-center justify-between">
+                  <span className="text-neutral-600">Discount</span>
+                  <span className="font-medium">{formatMoney(-(order.discount_amount ?? 0), order.currency ?? "USD")}</span>
+                </div>
+              )}
+
               <div className="flex items-center justify-between">
                 <span className="text-gray-500">
                   Shipping
@@ -290,7 +292,7 @@ export default async function OrderDetailsPage({
     </h2>
 
     <p className="mt-1 text-sm text-gray-500">
-      Save the shipping carrier and tracking number.
+      Save the carrier and tracking number to queue a shipping confirmation.
     </p>
   </div>
 
@@ -349,6 +351,14 @@ export default async function OrderDetailsPage({
         </button>
       </div>
     </form>
+
+    {order.shipping_email_payload && (
+      <p className="mt-4 text-sm text-neutral-600">
+        {order.shipping_email_sent_at
+          ? "Shipping confirmation sent."
+          : "Shipping confirmation queued. Check Resend if it remains unsent."}
+      </p>
+    )}
 
     {order.shipping_carrier && order.tracking_number && (
       <div className="mt-6 rounded-lg bg-neutral-50 p-4">

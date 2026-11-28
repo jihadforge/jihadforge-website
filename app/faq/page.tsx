@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 export const metadata = {
+  alternates: { canonical: "/faq" },
   title: "Frequently Asked Questions | JihadForge",
   description:
     "Find answers to common questions about JihadForge, modest clothing, shipping, returns, and exchanges.",
