@@ -32,6 +32,17 @@ async function request(path, cookie, options = {}) {
   return { status: response.status, headers: response.headers, text: await response.text() };
 }
 
+export async function invokeAdminAction(path, worker, name, args, cookie) {
+  const manifest = JSON.parse(readFileSync(".next/staging/dev/server/server-reference-manifest.json", "utf8"));
+  const ids = Object.entries(manifest.node).filter(([, entry]) => entry.exportedName === name &&
+    Object.keys(entry.workers).some((entryPath) => entryPath.startsWith(worker)));
+  assert.equal(ids.length, 1, "Server Action reference for " + name);
+  return request(path, cookie, {
+    method: "POST", headers: { "next-action": ids[0][0], origin, accept: "text/x-component" },
+    body: await flight.encodeReply(args),
+  });
+}
+
 async function stopLocalApp(app) {
   if (!app.pid || app.exitCode !== null) return;
   if (process.platform === "win32") {
@@ -84,7 +95,7 @@ export async function verifyRenderedAnalytics(cookie, search, expected) {
   }
 }
 
-export async function runAdminWorkflow({ config, admin, product, slug, stock, held, imageB, order, analyticsOnly }) {
+export async function runAdminWorkflow({ config, admin, product, slug, stock, held, imageB, order, analyticsOnly, productDeletionOnly }) {
   assert.equal(config.NEXT_PUBLIC_SUPABASE_URL, staging);
   assert.ok(/^(sk|rk)_test_/.test(config.STRIPE_SECRET_KEY ?? ""));
   const active = await fetch(origin + "/robots.txt", { signal: AbortSignal.timeout(1500) }).catch(() => null);
@@ -149,6 +160,12 @@ export async function runAdminWorkflow({ config, admin, product, slug, stock, he
     const password = randomBytes(24).toString("base64url");
     nonAdminId = checked(await db.auth.admin.createUser({ email, password, email_confirm: true }), "Create synthetic non-admin").user.id;
     const nonAdmin = await signIn(email, password);
+    if (productDeletionOnly) {
+      await productDeletionOnly({ origin, db, owner, nonAdmin, request });
+      assert.deepEqual(readdirSync(sink), []);
+      console.log("PASS isolated application mail sink remained empty");
+      return;
+    }
     const publicPreview = "/product/" + slug;
     const previewPath = productPath + "/preview";
     const exportPath = "/admin/orders/export?range=all&search=" + encodeURIComponent("audit-" + product);
@@ -181,16 +198,6 @@ export async function runAdminWorkflow({ config, admin, product, slug, stock, he
     console.log("PASS hosted Auth boundaries, private preview, public draft 404 and REST restrictions");
 
     for (const path of [productPath, orderPath, "/admin/inventory"]) assert.equal((await request(path, owner.cookie)).status, 200);
-    const manifest = JSON.parse(readFileSync(".next/staging/dev/server/server-reference-manifest.json", "utf8"));
-    async function action(path, worker, name, args, cookie) {
-      const ids = Object.entries(manifest.node).filter(([, entry]) => entry.exportedName === name &&
-        Object.keys(entry.workers).some((entryPath) => entryPath.startsWith(worker)));
-      assert.equal(ids.length, 1, "Server Action reference for " + name);
-      return request(path, cookie, {
-        method: "POST", headers: { "next-action": ids[0][0], origin, accept: "text/x-component" },
-        body: await flight.encodeReply(args),
-      });
-    }
     const productWorker = "app/admin/products/[slug]";
     const changes = [
       ["/admin/inventory", "app/admin/inventory", "saveInventoryBatch", ["", form({ reason: "Staged batch", [`quantity:${product}:${stock}:3`]: 4, [`quantity:${product}:${held}:2`]: 3 })]],
@@ -202,7 +209,7 @@ export async function runAdminWorkflow({ config, admin, product, slug, stock, he
     ];
     for (const args of changes) {
       for (const cookie of ["", nonAdmin.cookie]) {
-        const denied = await action(...args, cookie);
+        const denied = await invokeAdminAction(...args, cookie);
         assert.ok([302, 303, 307, 308, 403].includes(denied.status) ||
           (denied.status === 500 && denied.text.includes("Unauthorized.")), "Unauthorized action " + args[2]);
       }
@@ -211,7 +218,7 @@ export async function runAdminWorkflow({ config, admin, product, slug, stock, he
     assert.equal(checked(await db.from("store_order_notes").select("id").eq("order_id", order), "Pre-action notes").length, 0);
     assert.equal(checked(await db.from("products").select("id").like("slug", slug + "-copy-%"), "Pre-action duplicates").length, 0);
     for (const args of changes) {
-      const result = await action(...args, owner.cookie);
+      const result = await invokeAdminAction(...args, owner.cookie);
       assert.ok(result.status < 400 && !result.text.includes("Unable to") && !result.text.includes("Nothing was saved"),
         "Authorized action failed: " + args[2]);
     }

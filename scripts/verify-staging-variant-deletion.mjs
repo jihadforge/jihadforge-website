@@ -55,7 +55,7 @@ function marker() {
   };
 }
 
-async function waitForLock(tag, name, child, done, blocker) {
+async function waitForLock(tag, name, child, done, blocker, expectedStoreLock = blocker ? "false" : "true", observer = query) {
   const deadline = Date.now() + 15000;
   let last = "";
   while (Date.now() < deadline) {
@@ -64,7 +64,7 @@ async function waitForLock(tag, name, child, done, blocker) {
       if (result.error) throw result.error;
       throw new Error(`${name} exited before its lock state was observed.`);
     }
-    last = await query(`select m.pid, coalesce(s.granted::text, 'absent'),
+    last = await observer(`select m.pid, coalesce(s.granted::text, 'absent'),
       ${blocker ? `${blocker} = any(pg_blocking_pids(m.pid))` : "true"}
       from pg_locks m left join pg_locks s
         on s.pid = m.pid and s.database = m.database and s.locktype = 'advisory'
@@ -73,7 +73,7 @@ async function waitForLock(tag, name, child, done, blocker) {
       where m.locktype = 'advisory' and m.granted and ${tag.predicate}
         and m.database = (select oid from pg_database where datname = current_database());`);
     const [pid, granted, blockedByLeader] = last.split("|");
-    if (/^\d+$/.test(pid) && granted === (blocker ? "false" : "true") && blockedByLeader === "t") return pid;
+    if (/^\d+$/.test(pid) && granted === expectedStoreLock && blockedByLeader === "t") return pid;
     await delay(100);
   }
   throw new Error(`${name}: expected store lock state was not observed (backend|granted|blocked by leader: ${last || "transaction marker absent"}).`);
@@ -87,19 +87,22 @@ const deactivate = (id) => edit(id, "edit", { active: false, previousActive: tru
 const reserve = (id) => `select public.reserve_store_checkout(
   '[{"variant_id":"${id}","quantity":1}]', now() + interval '45 minutes', '${product}');`;
 
-async function race(label, first, second, expectedFirst, expectedSecond) {
+async function race(label, first, second, expectedFirst, expectedSecond, { publication = false } = {}) {
   const leader = connect("first");
   const firstResult = leader.done.then((value) => ({ value }), (error) => ({ error }));
   let secondResult;
   try {
     const firstTag = marker();
     const secondTag = marker();
-    leader.child.stdin.write(`${firstTag.start}\n${first}\n`);
-    const leaderPid = await waitForLock(firstTag, "Leader", leader.child, firstResult);
+    // For a direct publication update the row lock is the real guard.
+    // Take its marker after the update so the observer sees a completed write.
+    const firstSql = publication ? firstTag.start.replace("do $$", () => first + "\ndo $$") : firstTag.start + "\n" + first;
+    leader.child.stdin.write(firstSql + "\n");
+    const leaderPid = await waitForLock(firstTag, "Leader", leader.child, firstResult, undefined, publication ? "absent" : "true");
     const follower = connect("second");
     secondResult = follower.done.then((value) => ({ value }), (error) => ({ error }));
     follower.child.stdin.end(`${secondTag.start}\n${second}\ncommit;\n`);
-    const followerPid = await waitForLock(secondTag, "Follower", follower.child, secondResult, leaderPid);
+    const followerPid = await waitForLock(secondTag, "Follower", follower.child, secondResult, leaderPid, publication ? "true" : "false");
     assert.notEqual(followerPid, leaderPid);
     leader.child.stdin.end("commit;\n");
     const result = await firstResult;
@@ -192,6 +195,10 @@ if (suite === "admin-operations") {
 } else if (suite === "admin-operations-follow-up") {
   const { runAdminOperationsFollowUp } = await import("./verify-staging-admin-operations.mjs");
   await runAdminOperationsFollowUp({ query });
+} else if (suite === "product-deletion") {
+  const { runProductDeletion } = await import("./verify-staging-product-deletion.mjs");
+  const { withNativeStaging } = await import("./native-staging-psql.mjs");
+  await withNativeStaging({ psql, connection, marker, waitForLock }, runProductDeletion);
 } else if (suite === "variant-deletion") {
   await main();
 } else {

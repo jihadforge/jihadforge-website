@@ -24,6 +24,12 @@ Enter new quantities, supply a reason, and confirm **Save inventory**. If a quan
 - Use **Preview draft** to check the public presentation while signed in. Preview purchasing is disabled. Product images still use the existing public Storage bucket, so avoid uploading embargoed assets that require private storage.
 - Deactivate variants with stock or linked history. Permanent deletion requires zero stock and no historical order or reservation references. A pending reservation may temporarily prevent deactivation.
 
+### Permanent product deletion
+
+This feature is implemented locally and awaits a separate release. Open a product’s edit page and scroll to **Danger Zone**. Only a draft or archived product with zero physical stock and no order or reservation history can be deleted. If blocked, read the reason and use **Archive in product settings** when you want to hide the product while keeping its record.
+
+For an eligible product, choose **Delete Product**, type its exact name, and confirm. This removes its catalog record, variant records, and gallery links together. Other listings’ images, files in Storage, and inventory adjustment history are preserved. The Products list shows a confirmation after deletion. Choose archival whenever you might need the product again.
+
 ## Reports
 
 Dashboard and Analytics use America/New_York calendar dates. Today and rolling periods include the selected day, and custom start and end dates are inclusive. The dashboard’s inventory and shipment cards show the current operational backlog independent of the sales period.

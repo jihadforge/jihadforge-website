@@ -30,6 +30,42 @@ const catalog = load("lib/storefront-product.ts");
 const payments = load("lib/payment-status.ts");
 const lines = load("lib/reserved-items.ts", { "@/lib/storefront-product": catalog });
 
+test("permanent product deletion requires admin, sends the exact name, and redirects only on success", async () => {
+  let authorized = false;
+  let outcome = "order";
+  const calls = [];
+  const productId = "9484d130-8e66-4a01-a10a-b09cb7c5bf58";
+  const reasons = load("app/admin/products/[slug]/product-deletion-reason.ts");
+  const { permanentlyDeleteProduct } = load("app/admin/products/[slug]/product-deletion-actions.ts", {
+    "next/cache": { revalidatePath: path => calls.push(path) },
+    "next/navigation": { redirect: path => { throw new Error(path); } },
+    "@/lib/admin-auth": { requireAdmin: async () => { if (!authorized) throw new Error("Unauthorized."); } },
+    "@/lib/admin-store": { uuidPattern: /^[0-9a-f-]{36}$/, adminStore: () => ({
+      rpc: async (name, args) => {
+        assert.equal(name, "delete_store_product");
+        assert.equal(args.p_product, productId);
+        assert.equal(args.p_confirmation, "Fixture Shorts");
+        calls.push(name);
+        return { data: outcome };
+      },
+    }) },
+    "./product-deletion-reason": reasons,
+  });
+  const form = new FormData();
+  form.set("productId", productId);
+  await assert.rejects(permanentlyDeleteProduct("", form), /Unauthorized/);
+  authorized = true;
+  assert.match(await permanentlyDeleteProduct("", form), /Type the product name/);
+  assert.deepEqual(calls, []);
+  form.set("confirmation", "Fixture Shorts");
+  assert.match(await permanentlyDeleteProduct("", form), /order history/);
+  assert.deepEqual(calls, ["delete_store_product"]);
+  outcome = "deleted:fixture-shorts";
+  await assert.rejects(permanentlyDeleteProduct("", form), /\/admin\/products\?deleted=1/);
+  assert.ok(calls.includes("/product/fixture-shorts"));
+  assert.ok(calls.includes("/sitemap.xml"));
+});
+
 test("New York report dates and CSV cells preserve business boundaries and spreadsheet safety", () => {
   const report = load("lib/order-report.ts");
   const filter = report.orderFilters({ range: "week" }, new Date("2026-11-02T03:30:00Z"));

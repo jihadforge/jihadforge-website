@@ -1,8 +1,12 @@
-param([switch]$AdminOperations, [switch]$AdminOperationsFollowUp)
+param([switch]$AdminOperations, [switch]$AdminOperationsFollowUp, [switch]$ProductDeletion)
 
 $ErrorActionPreference = 'Stop'
 $psql = Join-Path $env:TEMP 'jihadforge-pg-client-18.7\pgsql\bin\psql.exe'
 if (-not (Test-Path -LiteralPath $psql -PathType Leaf)) { throw 'Expected staging psql executable is missing.' }
+if ($ProductDeletion) {
+    node.exe (Join-Path $PSScriptRoot 'verify-staging-variant-deletion.mjs') $psql 'native' 'product-deletion'
+    exit $LASTEXITCODE
+}
 
 $credentialFolder = Join-Path $env:TEMP ('jihadforge-staging-auth-' + [Guid]::NewGuid().ToString('N'))
 $passwordFile = Join-Path $credentialFolder 'pgpass.conf'

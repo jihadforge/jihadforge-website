@@ -37,7 +37,7 @@ export async function updateProduct(formData: FormData) {
     throw new Error("Invalid product details.");
   }
 
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from("products")
     .update({
       name,
@@ -45,11 +45,12 @@ export async function updateProduct(formData: FormData) {
       price_amount: Math.round(price * 100),
       status,
     })
-    .eq("id", id);
+    .eq("id", id).select("id").maybeSingle();
 
   if (error) {
     throw new Error(error.message);
   }
+  if (!data) throw new Error("This product no longer exists.");
 
   revalidatePath("/admin/products");
   revalidatePath("/admin/products/[slug]", "page");

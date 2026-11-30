@@ -23,6 +23,8 @@ import VariantControls from "./VariantControls";
 import VariantMatrix from "./VariantMatrix";
 import { duplicateProduct } from "./catalog-actions";
 import { requireAdmin } from "@/lib/admin-auth";
+import { adminStore } from "@/lib/admin-store";
+import ProductDangerZone from "./ProductDangerZone";
 
 type ProductPageProps = {
   params: Promise<{
@@ -43,6 +45,9 @@ export default async function ProductPage({
   } catch {
     notFound();
   }
+  const deletion = await adminStore().rpc("store_product_deletion_blocker", { p_product: product.id });
+  const deletionBlocker = deletion.error || (deletion.data !== null && typeof deletion.data !== "string")
+    ? "unavailable" : deletion.data;
 
   const inventory = product.product_variants.reduce(
     (
@@ -93,7 +98,7 @@ export default async function ProductPage({
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
           {/* Product Information */}
-          <div className="rounded-xl border border-neutral-200 bg-white p-6 shadow-sm">
+          <div id="product-settings" className="scroll-mt-6 rounded-xl border border-neutral-200 bg-white p-6 shadow-sm">
             <h2 className="mb-6 text-xl font-semibold">
               Product information
             </h2>
@@ -411,6 +416,7 @@ export default async function ProductPage({
           </div>
         </div>
       </div>
+      <ProductDangerZone id={product.id} name={product.name} blocker={deletionBlocker} archived={product.status === "archived"} />
     </div>
   );
 }

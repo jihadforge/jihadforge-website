@@ -4,8 +4,9 @@ import { Pencil } from "lucide-react";
 import StatusBadge from "@/app/components/admin/StatusBadge";
 import { getDatabaseProducts } from "@/lib/products-db";
 
-export default async function AdminProductsPage() {
+export default async function AdminProductsPage({ searchParams }: { searchParams: Promise<{ deleted?: string }> }) {
   const products = await getDatabaseProducts();
+  const { deleted } = await searchParams;
 
   return (
     <div className="w-full px-8 py-8">
@@ -28,6 +29,7 @@ export default async function AdminProductsPage() {
         </Link>
       </div>
 
+      {deleted === "1" && <p role="status" className="mb-4 rounded-lg border bg-white p-3 text-sm">Product permanently deleted.</p>}
       <div className="overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-sm">
         <table className="w-full">
           <thead className="bg-neutral-50">
