@@ -28,10 +28,10 @@ export default async function AdminLayout({
   }
 
   return (
-    <div className="flex min-h-screen bg-neutral-100">
+    <div className="flex min-h-screen flex-col bg-neutral-100 md:flex-row">
       <Sidebar />
 
-      <main className="min-w-0 flex-1 p-8">
+      <main className="min-w-0 flex-1 p-4 md:p-8 print:p-0">
         {children}
       </main>
     </div>

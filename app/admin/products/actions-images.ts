@@ -120,6 +120,29 @@ export async function updateProductImage(formData: FormData) {
   await saveImageSettings(formData, false);
 }
 
+export async function editImageAltText(formData: FormData) {
+  await requireAdmin();
+  const product = await findProduct(String(formData.get("productId") ?? ""));
+  const text = String(formData.get("altText") ?? "").trim();
+  if (text.length > 240) throw new Error("Alt text must be 240 characters or fewer.");
+  const { error, data } = await supabase.from("product_images").update({ alt_text: text || null })
+    .eq("product_id", product.id).eq("id", String(formData.get("imageId") ?? "")).select("id").maybeSingle();
+  if (error || !data) throw new Error("Unable to save alt text.");
+  refreshProductPages(product.slug);
+}
+
+export async function moveImage(formData: FormData) {
+  await requireAdmin();
+  const product = await findProduct(String(formData.get("productId") ?? ""));
+  const direction = Number(formData.get("direction"));
+  if (direction !== -1 && direction !== 1) throw new Error("Invalid image direction.");
+  const { error } = await supabase.rpc("move_store_image", {
+    p_product: product.id, p_image: String(formData.get("imageId") ?? ""), p_direction: direction,
+  });
+  if (error) throw new Error("Unable to move the image.");
+  refreshProductPages(product.slug);
+}
+
 export async function deleteProductImage(formData: FormData) {
   await requireAdmin();
   const product = await findProduct(String(formData.get("productId") ?? ""));

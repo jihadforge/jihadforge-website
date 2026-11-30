@@ -10,4 +10,5 @@ export async function requireAdmin() {
       user.email.toLowerCase() !== adminEmail.toLowerCase()) {
     throw new Error("Unauthorized.");
   }
+  return user;
 }

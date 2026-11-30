@@ -2,6 +2,7 @@ import Stripe from "stripe";
 import { createClient } from "@supabase/supabase-js";
 import { validOrderLines } from "@/lib/reserved-items";
 import { sendOrderConfirmation } from "@/lib/order-confirmation";
+import { merchantNoticeFields, notifyMerchant } from "@/lib/merchant-order-notice";
 
 import { getStripeKey } from "@/lib/stripe-config";
 import { isCompletedCheckout, isNoPaymentRequiredCheckout, isSettledPayment } from "@/lib/payment-status";
@@ -34,7 +35,9 @@ export async function processCheckoutSession(
     if (lookupError) throw lookupError;
 
     if (existingOrder?.inventory_deducted && isSettledPayment(existingOrder.payment_status)) {
-      const confirmation = await sendOrderConfirmation(supabaseAdmin, sessionId);
+      const [confirmation] = await Promise.all([
+        sendOrderConfirmation(supabaseAdmin, sessionId), notifyMerchant(supabaseAdmin, sessionId),
+      ]);
       return Response.json({ received: true, processed: true, confirmation });
     }
 
@@ -144,6 +147,7 @@ const metadata = product?.metadata ?? {};
       .upsert(
         {
           stripe_session_id: session.id,
+          ...merchantNoticeFields({ livemode: session.livemode, id: session.id, metadata: session.metadata ?? {} }),
           stripe_payment_intent_id: paymentIntent,
           customer_email: customerEmail,
           customer_name:
@@ -179,7 +183,7 @@ const metadata = product?.metadata ?? {};
 
     const { error: inventoryError } =
       await supabaseAdmin.rpc(
-        "deduct_order_inventory",
+        "deduct_store_order_logged",
         {
           p_stripe_session_id: session.id,
         }
@@ -189,7 +193,9 @@ const metadata = product?.metadata ?? {};
       throw inventoryError;
     }
 
-    const confirmation = await sendOrderConfirmation(supabaseAdmin, sessionId);
+    const [confirmation] = await Promise.all([
+      sendOrderConfirmation(supabaseAdmin, sessionId), notifyMerchant(supabaseAdmin, sessionId),
+    ]);
 
     console.log(
       "JihadForge order processed:",

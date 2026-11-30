@@ -21,7 +21,7 @@ function load(file, imports = {}, env = {}) {
       assert.ok(Object.hasOwn(imports, id), id);
       return imports[id];
     },
-    console: { log() {}, error() {} },
+    console: { log() {}, error() {}, warn() {} },
   });
   return fixtureModule.exports;
 }
@@ -29,6 +29,87 @@ function load(file, imports = {}, env = {}) {
 const catalog = load("lib/storefront-product.ts");
 const payments = load("lib/payment-status.ts");
 const lines = load("lib/reserved-items.ts", { "@/lib/storefront-product": catalog });
+
+test("New York report dates and CSV cells preserve business boundaries and spreadsheet safety", () => {
+  const report = load("lib/order-report.ts");
+  const filter = report.orderFilters({ range: "week" }, new Date("2026-11-02T03:30:00Z"));
+  assert.equal(filter.start, "2026-10-26");
+  assert.equal(filter.end, "2026-11-01");
+  assert.equal(report.orderFilters({ range: "custom", start: "2026-02-30", end: "2026-03-03" }).invalid, true);
+  assert.equal(report.csvCell(" =1+1"), "\"' =1+1\"");
+  assert.equal(report.csvCell('a,"b"'), '"a,""b"""');
+  assert.equal(report.csvCell(-12), '"-12"');
+  const legacy = { subtotal_amount: 3499, discount_amount: 0, shipping_amount: 599, tax_amount: 100, total_amount: 3698 };
+  assert.equal(report.orderAmounts(legacy).discount, 500);
+  assert.equal(report.orderAmounts(legacy).merchandise, 2999);
+  assert.equal(report.orderAmounts({ ...legacy, total_amount: null }).discount, null);
+  assert.equal(report.orderAmounts({ ...legacy, discount_amount: 600 }).discount, null);
+});
+
+test("merchant notices retain their provider key after a failed mark and skip nonlive sessions", async () => {
+  const accepted = new Set();
+  const keys = [];
+  let marked = false;
+  let failMark = true;
+  const environment = { VERCEL_ENV: "production", MERCHANT_ORDER_EMAIL: "owner@example.invalid" };
+  const imports = {
+    "server-only": {}, "@/lib/payment-status": payments,
+    "@/lib/order-email": { sendOrderEmail: async (message, key) => {
+      assert.equal(message.to, "owner@example.invalid");
+      assert.match(message.text, /\/admin\/orders\/42/);
+      keys.push(key);
+      accepted.add(key);
+      return { data: { id: "fixture" } };
+    } },
+  };
+  const merchant = load("lib/merchant-order-notice.ts", imports, environment);
+  const db = { from: () => ({
+    select() { return this; }, eq() { return this; }, in() { return this; },
+    is() {
+      if (this.writing) {
+        if (failMark) return Promise.resolve({ error: "simulated write failure" });
+        marked = true;
+        return Promise.resolve({});
+      }
+      return this;
+    },
+    gt() { return this; }, update() { this.writing = true; return this; },
+    async maybeSingle() { return { data: marked ? null : { id: 42, items: [], total_amount: 0, merchant_notice_recipient: "owner@example.invalid" } }; },
+  }) };
+  const session = { livemode: true, id: "cs_live_fixture", metadata: { store: "JihadForge" } };
+  assert.equal(merchant.merchantNoticeFields(session).merchant_notice_recipient, "owner@example.invalid");
+  assert.equal(merchant.merchantNoticeFields({ ...session, livemode: false }).merchant_notice_recipient, undefined);
+  assert.equal(load("lib/merchant-order-notice.ts", imports, { ...environment, JIHADFORGE_STAGING: "1" }).merchantNoticeFields(session).merchant_notice_recipient, undefined);
+  assert.equal(await merchant.notifyMerchant(db, "cs_test_fixture"), "skipped");
+  assert.equal(await merchant.notifyMerchant(db, session.id), "failed");
+  failMark = false;
+  assert.equal(await merchant.notifyMerchant(db, session.id), "sent");
+  assert.equal(await merchant.notifyMerchant(db, session.id), "skipped");
+  assert.equal(keys.length, 2);
+  assert.equal(accepted.size, 1);
+});
+
+test("denied admin operations stop before accessing stock, catalog, notes or order exports", async () => {
+  const denied = { requireAdmin: async () => { throw new Error("Unauthorized."); } };
+  const database = { adminStore: () => assert.fail("Unexpected privileged data access") };
+  const actionImports = {
+    "@/lib/admin-auth": denied, "@/lib/admin-store": database, "@/lib/storefront-product": catalog,
+    "next/cache": {}, "next/navigation": {},
+  };
+  const form = new FormData();
+  const inventory = load("app/admin/inventory/actions.ts", actionImports);
+  const catalogActions = load("app/admin/products/[slug]/catalog-actions.ts", actionImports);
+  const notes = load("app/admin/orders/[id]/add-note.ts", actionImports);
+  await assert.rejects(inventory.saveInventoryBatch("", form), /Unauthorized/);
+  await assert.rejects(catalogActions.createVariantMatrix("", form), /Unauthorized/);
+  await assert.rejects(catalogActions.duplicateProduct(form), /Unauthorized/);
+  await assert.rejects(notes.addNote("", form), /Unauthorized/);
+  const { GET } = load("app/admin/orders/export/route.ts", {
+    "@/lib/admin-auth": denied, "@/lib/order-report": {},
+    "@/lib/admin-orders": { searchOrders: () => assert.fail("Unexpected order query") },
+  });
+  assert.equal((await GET({ url: "https://example.invalid/admin/orders/export" })).status, 403);
+});
 
 test("duplicate stable IDs and normalized aliases are rejected before deduction", () => {
   const first = { variantId: "one", productId: "p", size: "M", color: "Grey", quantity: 1 };
@@ -45,23 +126,59 @@ test("admin inventory uses one RPC and surfaces concurrent conflicts without rev
   let saved = false;
   const actions = load("app/admin/products/[slug]/inventory-actions.ts", {
     "next/cache": { revalidatePath: (path) => events.push(path) },
-    "@/lib/admin-auth": { requireAdmin: async () => events.push("authorized") },
+    "@/lib/admin-auth": { requireAdmin: async () => { events.push("authorized"); return { id: "actor" }; } },
     "@supabase/supabase-js": { createClient: () => ({
       rpc: async (name, args) => {
         events.push(name);
-        assert.equal(args.p_variant, "one");
-        assert.equal(args.p_fields.expectedQuantity, 3);
-        if (saved) return { data: null, error: null };
+        assert.equal(name, "save_store_inventory");
+        assert.equal(args.p_actor, "actor");
+        assert.equal(args.p_rows[0].variant, "one");
+        assert.equal(args.p_rows[0].expected, 3);
+        if (saved) return { data: null, error: { message: "stale" } };
         saved = true;
         return { data: "shorts", error: null };
       },
     }) },
   });
   const input = new FormData();
-  for (const [key, value] of Object.entries({ productId: "p", variantId: "one", originalQuantity: "3", quantity: "2" })) input.set(key, value);
+  for (const [key, value] of Object.entries({ productId: "p", variantId: "one", originalQuantity: "3", quantity: "2", reason: "Stocktake" })) input.set(key, value);
   const results = await Promise.allSettled([actions.updateVariantStock(input), actions.updateVariantStock(input)]);
   assert.deepEqual(results.map((result) => result.status).sort(), ["fulfilled", "rejected"]);
-  assert.equal(events.filter((event) => event === "/product/shorts").length, 1);
+  assert.equal(events.filter((event) => event === "/product/[slug]").length, 1);
+});
+
+test("variant deletion requires an admin, validates IDs, and refreshes only after success", async () => {
+  const events = [];
+  let authorized = false;
+  let result = "order";
+  const product = "9484d130-8e66-4a01-a10a-b09cb7c5bf58";
+  const variant = "f34d2f36-9100-4c88-af25-1e07f5a0a610";
+  const actions = load("app/admin/products/[slug]/inventory-actions.ts", {
+    "next/cache": { revalidatePath: (path) => events.push(path) },
+    "@/lib/admin-auth": { requireAdmin: async () => {
+      if (!authorized) throw new Error("Unauthorized.");
+    } },
+    "@supabase/supabase-js": { createClient: () => ({
+      rpc: async (name, params) => {
+        events.push(name);
+        assert.equal(params.p_product, product);
+        assert.equal(params.p_variant, variant);
+        return { data: result };
+      },
+    }) },
+  });
+  const input = new FormData();
+  input.set("productId", product);
+  await assert.rejects(actions.deleteVariant("", input), /Unauthorized/);
+  authorized = true;
+  assert.match(await actions.deleteVariant("", input), /Invalid variant/);
+  assert.deepEqual(events, []);
+  input.set("variantId", variant);
+  assert.match(await actions.deleteVariant("", input), /order history/);
+  assert.deepEqual(events, ["delete_store_variant"]);
+  result = "deleted:shorts";
+  assert.equal(await actions.deleteVariant("", input), "");
+  assert.ok(events.includes("/product/shorts"));
 });
 
 test("settled zero-total order matches snapshot and an already deducted replay skips RPCs", async () => {
@@ -94,7 +211,7 @@ test("settled zero-total order matches snapshot and an already deducted replay s
         assert.equal(args.p_items[0].quantity, 2);
         return { data: matches };
       }
-      if (name === "deduct_order_inventory") deducted = true;
+      if (name === "deduct_store_order_logged") deducted = true;
       return {};
     },
   };
@@ -102,13 +219,14 @@ test("settled zero-total order matches snapshot and an already deducted replay s
     stripe: Stripe, "@supabase/supabase-js": { createClient: () => db },
     "@/lib/stripe-config": { getStripeKey: () => "fixture" }, "@/lib/payment-status": payments,
     "@/lib/reserved-items": lines, "@/lib/order-confirmation": { sendOrderConfirmation: async () => calls.push("email") },
+    "@/lib/merchant-order-notice": { merchantNoticeFields: () => ({}), notifyMerchant: async () => "failed" },
   });
   assert.equal((await processCheckoutSession(session.id)).status, 500);
   assert.deepEqual(calls, ["verify_store_reservation_items"]);
   matches = true;
   assert.equal((await processCheckoutSession(session.id)).status, 200);
   assert.equal((await processCheckoutSession(session.id)).status, 200);
-  assert.equal(calls.filter((name) => name === "deduct_order_inventory").length, 1);
+  assert.equal(calls.filter((name) => name === "deduct_store_order_logged").length, 1);
   assert.equal(calls.filter((name) => name === "order").length, 1);
   assert.equal(payments.isCompletedCheckout({ ...session, payment_status: "unpaid" }), false);
   assert.equal(payments.isNoPaymentRequiredCheckout(session), true);
@@ -118,9 +236,10 @@ test("settled zero-total order matches snapshot and an already deducted replay s
   assert.equal(payments.isNoPaymentRequiredCheckout({ ...session, payment_status: "unpaid" }), false);
 });
 
-test("parallel checkout uses one reservation, and failed start never calls Stripe", async () => {
+test("checkout deduplicates attempts, rejects inactive cart variants, and stops on failed reservation start", async () => {
   let claimed = false;
   let failStart = true;
+  let active = true;
   let checkoutParams;
   const calls = [];
   class Stripe {
@@ -139,7 +258,7 @@ test("parallel checkout uses one reservation, and failed start never calls Strip
       from: () => ({
         select() { return this; }, in() { return this; },
         eq: async () => ({ data: [{ slug: "p", name: "Fixture", currency: "usd", price_amount: 2500,
-          product_variants: [{ id: "one", size: "M", color: "Grey", active: true }] }] }),
+          product_variants: [{ id: "one", size: "M", color: "Grey", active }] }] }),
       }),
       rpc: async (name) => {
         calls.push(name);
@@ -171,6 +290,13 @@ test("parallel checkout uses one reservation, and failed start never calls Strip
   assert.equal(checkoutParams, undefined);
 
   claimed = false;
+  active = false;
+  assert.equal((await POST(request())).status, 409);
+  assert.equal(calls.filter((name) => name === "reserve_store_checkout").length, 1);
+  assert.equal(checkoutParams, undefined);
+
+  claimed = false;
+  active = true;
   failStart = false;
   assert.equal((await POST(request())).status, 200);
   assert.equal(checkoutParams.automatic_tax.enabled, true);
@@ -192,6 +318,7 @@ test("recovery calls the atomic sweep and reports failures", async () => {
     "@/lib/payment-status": payments,
     "@/lib/shipping-confirmation": { recoverShippingConfirmations: done },
     "@/lib/order-confirmation": { recoverOrderConfirmations: done },
+    "@/lib/merchant-order-notice": { recoverMerchantNotices: done },
     "@/lib/stripe-order-handler": { processCheckoutSession: async () => assert.fail("Unexpected Stripe order") },
     "@supabase/supabase-js": { createClient: () => ({
       rpc: async (name, args) => {

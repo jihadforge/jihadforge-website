@@ -21,6 +21,7 @@ const navigation = [
     href: "/admin/products",
     icon: "◇",
   },
+  { name: "Inventory", href: "/admin/inventory", icon: "▤" },
   {
     name: "Analytics",
     href: "/admin/analytics",
@@ -56,10 +57,10 @@ async function handleLogout() {
   }
 
   return (
-    <aside className="flex min-h-screen w-64 shrink-0 flex-col bg-black text-white">
-      <div className="border-b border-neutral-800 px-6 py-7">
+    <aside className="flex shrink-0 flex-col bg-black text-white md:min-h-screen md:w-64 print:hidden">
+      <div className="border-b border-neutral-800 px-4 py-3 md:px-6 md:py-7">
         <Link href="/admin" className="block">
-          <div className="relative mb-6 h-24 w-full">
+          <div className="relative mb-6 hidden h-24 w-full md:block">
             <Image
   src="/brand/jf-logo-white.png"
   alt="JihadForge"
@@ -80,7 +81,7 @@ async function handleLogout() {
         </Link>
       </div>
 
-      <nav className="flex-1 space-y-2 p-4">
+      <nav className="flex flex-1 flex-wrap gap-1 p-2 md:flex-col md:gap-2 md:p-4">
         {navigation.map((item) => {
           const active = isActive(item.href);
 

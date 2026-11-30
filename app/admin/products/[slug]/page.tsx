@@ -12,11 +12,17 @@ import {
   deleteProductImage,
   setFeaturedProductImage,
   updateProductImage,
+  editImageAltText,
+  moveImage,
 } from "../actions-images";
 import StatusBadge from "@/app/components/admin/StatusBadge";
 import { getDatabaseProduct } from "@/lib/products-db";
 import ProductImageUpload from "./ProductImageUpload";
 import { updateVariantStock, addVariant, editVariant } from "./inventory-actions";
+import VariantControls from "./VariantControls";
+import VariantMatrix from "./VariantMatrix";
+import { duplicateProduct } from "./catalog-actions";
+import { requireAdmin } from "@/lib/admin-auth";
 
 type ProductPageProps = {
   params: Promise<{
@@ -28,6 +34,7 @@ export default async function ProductPage({
   params,
 }: ProductPageProps) {
   const { slug } = await params;
+  await requireAdmin();
 
   let product;
 
@@ -49,11 +56,11 @@ export default async function ProductPage({
 
   const sortedImages = [...product.product_images].sort(
     (firstImage, secondImage) =>
-      firstImage.position - secondImage.position
+      firstImage.position - secondImage.position || firstImage.id.localeCompare(secondImage.id)
   );
 
   return (
-    <div className="w-full px-8 py-8">
+    <div className="w-full sm:px-8 sm:py-8">
       <Link
         href="/admin/products"
         className="mb-6 inline-flex items-center gap-2 text-sm font-medium text-neutral-600 transition hover:text-black"
@@ -73,7 +80,14 @@ export default async function ProductPage({
           </p>
         </div>
 
-        <StatusBadge status={product.status} />
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusBadge status={product.status} />
+          {product.status === "draft" && <Link className="rounded border px-3 py-2 text-sm" href={`/admin/products/${product.slug}/preview`}>Preview draft</Link>}
+          <form action={duplicateProduct}>
+            <input type="hidden" name="productId" value={product.id} />
+            <button className="rounded border px-3 py-2 text-sm">Duplicate as draft</button>
+          </form>
+        </div>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-3">
@@ -118,7 +132,7 @@ export default async function ProductPage({
                 </div>
               ) : (
                 <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  {sortedImages.map((image) => (
+                  {sortedImages.map((image, index) => (
                     <div
                       key={image.id}
                       className="overflow-hidden rounded-lg border border-neutral-200"
@@ -128,7 +142,7 @@ export default async function ProductPage({
                           src={image.image_url}
                           fill
                           sizes="(min-width: 1024px) 230px, (min-width: 640px) 40vw, 90vw"
-                          alt={`${product.name} product image`}
+                          alt={image.alt_text || `${product.name} product image`}
                           className="object-cover"
                         />
                       </div>
@@ -145,6 +159,18 @@ export default async function ProductPage({
                         ) : null}
                       </div>
 
+                      <form action={moveImage} className="flex flex-wrap gap-2 border-t p-3">
+                        <input type="hidden" name="imageId" value={image.id} />
+                        <input type="hidden" name="productId" value={product.id} />
+                        <button name="direction" value="-1" disabled={index === 0} className="rounded border px-2 py-1 text-sm disabled:opacity-40">Move earlier</button>
+                        <button name="direction" value="1" disabled={index === sortedImages.length - 1} className="rounded border px-2 py-1 text-sm disabled:opacity-40">Move later</button>
+                      </form>
+                      <form action={editImageAltText} className="space-y-2 border-t p-3">
+                        <input type="hidden" name="imageId" value={image.id} />
+                        <input type="hidden" name="productId" value={product.id} />
+                        <label className="block text-sm">Alt text <input name="altText" maxLength={240} defaultValue={image.alt_text ?? ""} className="block w-full rounded border p-2" /></label>
+                        <button className="rounded border px-3 py-2 text-sm">Save alt text</button>
+                      </form>
                       <form action={updateProductImage} className="space-y-2 border-t p-3">
                         <input type="hidden" name="imageId" value={image.id} />
                         <input type="hidden" name="productId" value={product.id} />
@@ -329,6 +355,7 @@ export default async function ProductPage({
               </button>
             </form>
 
+            <VariantMatrix product={product.id} />
             {product.product_variants.length === 0 ? (
               <div className="p-6 text-neutral-500">
                 No variants yet.
@@ -353,10 +380,8 @@ export default async function ProductPage({
                       SKU
                       <input name="sku" defaultValue={variant.sku ?? ""} maxLength={100} className="mt-1 w-full rounded-lg border p-2" />
                     </label>
-                    <label className="flex items-center gap-2 self-end py-2 text-sm">
-                      <input type="checkbox" name="active" defaultChecked={variant.active} />
-                      Active on storefront
-                    </label>
+                    <p className="self-end py-2 text-sm">{variant.active ? "Active on storefront" : "Inactive"}</p>
+                    <input type="hidden" name="active" value={String(variant.active)} />
                     <input type="hidden" name="previousSku" value={variant.sku ?? ""} />
                     <input type="hidden" name="previousActive" value={String(variant.active)} />
                     <p className="text-xs text-neutral-500 sm:col-span-2">To change size or color, add a replacement variant and deactivate the old one after its reservations clear.</p>
@@ -368,6 +393,9 @@ export default async function ProductPage({
                     <input type="hidden" name="variantId" value={variant.id} />
                     <input type="hidden" name="productId" value={product.id} />
                     <input type="hidden" name="originalQuantity" value={variant.inventory_quantity ?? 0} />
+                    <label className="text-sm font-medium">Reason
+                      <input name="reason" required maxLength={300} className="mt-1 block w-full rounded-lg border p-2" />
+                    </label>
                     <label className="text-sm font-medium">
                       Stock
                       <input type="number" name="quantity" min="0" max="2147483647" step="1" required defaultValue={variant.inventory_quantity ?? 0} className="mt-1 block w-24 rounded-lg border p-2" />
@@ -376,6 +404,7 @@ export default async function ProductPage({
                       Save stock
                     </button>
                   </form>
+                  <VariantControls productId={product.id} productName={product.name} variant={variant} />
                 </div>
               ))
             )}

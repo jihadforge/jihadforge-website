@@ -21,7 +21,7 @@ export async function generateMetadata({ params }: ProductPageProps): Promise<Me
   const canonical = "/product/" + encodeURIComponent(product.slug);
   const image = product.product_images.find((photo) => photo.is_featured) ??
     [...product.product_images].sort((a, b) => a.position - b.position)[0];
-  const images = [{ url: image?.image_url || defaultSocialImage, alt: product.name }];
+  const images = [{ url: image?.image_url || defaultSocialImage, alt: image?.alt_text || product.name }];
   return {
     title, description,
     alternates: { canonical },

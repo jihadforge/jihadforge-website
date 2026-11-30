@@ -26,6 +26,7 @@ export type ProductVariant = {
 export type ProductImage = {
   id: string;
   image_url: string;
+  alt_text?: string | null;
   is_featured: boolean;
   is_color_main: boolean;
   color: string | null;
@@ -67,6 +68,7 @@ const productSelection = `
   product_images (
     id,
     image_url,
+    alt_text,
     is_featured,
     is_color_main,
     color,
@@ -112,7 +114,7 @@ export type StorefrontProduct = Pick<DatabaseProduct, "slug" | "name" | "descrip
 export const getActiveProduct = cache(async (slug: string): Promise<StorefrontProduct | null> => {
   const { data, error } = await supabaseAdmin
     .from("products")
-    .select("slug, name, description, price_amount, currency, product_variants(id, size, color, inventory_quantity, active), product_images(id, image_url, is_featured, is_color_main, color, position)")
+    .select("slug, name, description, price_amount, currency, product_variants(id, size, color, inventory_quantity, active), product_images(id, image_url, alt_text, is_featured, is_color_main, color, position)")
     .eq("slug", slug)
     .eq("status", "active")
     .maybeSingle();
@@ -127,7 +129,7 @@ export const getActiveProduct = cache(async (slug: string): Promise<StorefrontPr
 
 export async function getStorefrontCards() {
   const { data, error } = await supabaseAdmin.from("products")
-    .select("slug, name, description, price_amount, currency, product_images(image_url, is_featured, position)")
+    .select("slug, name, description, price_amount, currency, product_images(image_url, alt_text, is_featured, position)")
     .eq("status", "active")
     .order("created_at", { ascending: false })
     .order("is_featured", { referencedTable: "product_images", ascending: false })

@@ -2,44 +2,27 @@ import Link from "next/link";
 import { Search } from "lucide-react";
 
 import StatusBadge from "@/app/components/admin/StatusBadge";
-import { getOrders } from "@/lib/orders-db";
+import { requireAdmin } from "@/lib/admin-auth";
+import { searchOrders } from "@/lib/admin-orders";
+import { orderFilters } from "@/lib/order-report";
+import ReportDates from "@/app/components/admin/ReportDates";
 
 type OrdersPageProps = {
-  searchParams?: Promise<{
-    search?: string;
-    status?: string;
-  }>;
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
 };
 
 export default async function OrdersPage({
   searchParams,
 }: OrdersPageProps) {
-  const params = await searchParams;
-  const orders = await getOrders();
-
-  const search = params?.search?.trim().toLowerCase() ?? "";
-  const status = params?.status ?? "all";
-
-  const filteredOrders = orders.filter((order) => {
-    const customerName =
-      order.customer_name?.toLowerCase() ?? "";
-
-    const customerEmail =
-      order.customer_email?.toLowerCase() ?? "";
-
-    const matchesSearch =
-      customerName.includes(search) ||
-      customerEmail.includes(search);
-
-    const matchesStatus =
-      status === "all" ||
-      order.fulfillment_status === status;
-
-    return matchesSearch && matchesStatus;
-  });
+  await requireAdmin();
+  const filters = orderFilters((await searchParams) ?? {});
+  const status = filters.status ?? "all";
+  const filteredOrders = await searchOrders(filters, false, "id,customer_name,customer_email,payment_status,fulfillment_status,total_amount,created_at");
+  const exportParams = new URLSearchParams({ range: filters.range, status, search: filters.search ?? "",
+    start: filters.start ?? "", end: filters.end ?? "" });
 
   return (
-    <div className="w-full px-8 py-8">
+    <div className="w-full sm:px-8 sm:py-8">
       <div className="mb-8">
         <h1 className="text-4xl font-bold">Orders</h1>
 
@@ -49,21 +32,24 @@ export default async function OrdersPage({
       </div>
 
       <div className="mb-6 rounded-xl border border-neutral-200 bg-white p-4 shadow-sm">
-        <form className="flex flex-col gap-4 md:flex-row">
+        <form className="flex flex-wrap items-start gap-4">
+          <ReportDates filters={filters} />
           <div className="relative flex-1">
             <Search className="absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-gray-400" />
 
             <input
               type="search"
               name="search"
-              defaultValue={params?.search}
-              placeholder="Search by customer name or email"
+              defaultValue={filters.search ?? ""}
+              aria-label="Search orders"
+              placeholder="Name, email, order or tracking number"
               className="w-full rounded-lg border border-neutral-300 py-3 pl-10 pr-4 outline-none transition focus:border-black"
             />
           </div>
 
           <select
             name="status"
+            aria-label="Fulfillment status"
             defaultValue={status}
             className="rounded-lg border border-neutral-300 px-4 py-3 outline-none transition focus:border-black"
           >
@@ -72,6 +58,7 @@ export default async function OrdersPage({
             <option value="shipped">Shipped</option>
             <option value="delivered">Delivered</option>
           </select>
+          {!filters.invalid && <a className="rounded border px-4 py-3 text-sm" href={"/admin/orders/export?" + exportParams}>Export live orders CSV</a>}
 
           <button
             type="submit"
@@ -123,7 +110,7 @@ export default async function OrdersPage({
                     className="border-t transition hover:bg-gray-50"
                   >
                     <td className="p-4 font-medium">
-                      #{String(order.id).slice(0, 8)}
+                      #{order.id}
                     </td>
 
                     <td className="p-4">

@@ -12,6 +12,9 @@ import {
 } from "lucide-react";
 
 import StatusBadge from "@/app/components/admin/StatusBadge";
+import { requireAdmin } from "@/lib/admin-auth";
+import { adminStore } from "@/lib/admin-store";
+import { CopyShipping, NoteForm } from "./OrderTools";
 import {
   getOrder,
   type OrderItem,
@@ -41,6 +44,7 @@ export default async function OrderDetailsPage({
   params,
 }: OrderDetailsPageProps) {
   const { id } = await params;
+  await requireAdmin();
   const order = await getOrder(id);
 
   if (!order) {
@@ -58,6 +62,19 @@ export default async function OrderDetailsPage({
 
   const address =
     shippingDetails?.address ?? null;
+  const shippingFields: [string, string][] = [];
+  for (const [label, value] of Object.entries({
+    Recipient: shippingDetails?.name || order.customer_name,
+    "Address line 1": address?.line1, "Address line 2": address?.line2,
+    City: address?.city, State: address?.state, "Postal code": address?.postal_code, Country: address?.country,
+  })) if (value) shippingFields.push([label, value]);
+  const formattedAddress = [
+    shippingDetails?.name || order.customer_name, address?.line1, address?.line2,
+    [[address?.city, address?.state].filter(Boolean).join(", "), address?.postal_code].filter(Boolean).join(" "),
+    address?.country,
+  ].filter(Boolean).join("\n");
+  const notes = await adminStore().from("store_order_notes").select("id,note,actor_id,created_at")
+    .eq("order_id", id).order("id", { ascending: false });
 
   const currency =
     order.currency ?? "usd";
@@ -70,7 +87,7 @@ export default async function OrderDetailsPage({
     : "Unknown date";
 
   return (
-    <div className="w-full px-8 py-8">
+    <div className="w-full sm:px-8 sm:py-8">
       <Link
         href="/admin/orders"
         className="mb-6 inline-flex items-center gap-2 text-sm font-medium text-gray-600 transition hover:text-black"
@@ -106,6 +123,18 @@ export default async function OrderDetailsPage({
         </div>
       </div>
 
+      <Link href={`/admin/orders/${id}/packing-slip`} className="inline-block rounded border px-4 py-2">Packing slip</Link>
+      <CopyShipping fields={address ? shippingFields : []} address={formattedAddress} />
+      <section className="my-5 space-y-3 rounded-lg border bg-white p-4">
+        <h2 className="text-xl font-semibold">Internal notes</h2>
+        <NoteForm order={id} />
+        {notes.error ? <p>Unable to load internal notes.</p> : notes.data?.length ? <ul className="divide-y">
+          {notes.data.map(note => <li key={note.id} className="py-3">
+            <p className="whitespace-pre-wrap break-words">{note.note}</p>
+            <p className="break-all text-xs text-neutral-600">{new Date(note.created_at).toLocaleString("en-US", { timeZone: "America/New_York" })} ET · Admin {note.actor_id}</p>
+          </li>)}
+        </ul> : <p>No internal notes yet.</p>}
+      </section>
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
           {/* Ordered items */}

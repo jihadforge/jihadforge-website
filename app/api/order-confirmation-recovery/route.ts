@@ -1,6 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
 import { recoverShippingConfirmations } from "@/lib/shipping-confirmation";
 import { recoverOrderConfirmations } from "@/lib/order-confirmation";
+import { recoverMerchantNotices } from "@/lib/merchant-order-notice";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -20,11 +21,12 @@ export async function GET(request: Request) {
       process.env.SUPABASE_SECRET_KEY!,
       { auth: { persistSession: false, autoRefreshToken: false } }
     );
-    const [order, shipping] = await Promise.all([
+    const [order, shipping, merchant] = await Promise.all([
       recoverOrderConfirmations(supabase),
       recoverShippingConfirmations(supabase),
+      recoverMerchantNotices(supabase),
     ]);
-    return Response.json({ order, shipping }, { status: order.failures || shipping.failures ? 500 : 200 });
+    return Response.json({ order, shipping, merchant }, { status: order.failures || shipping.failures ? 500 : 200 });
   } catch (error) {
     console.error("Order confirmation recovery failed:", error);
     return Response.json({ error: "Confirmation recovery failed." }, { status: 500 });

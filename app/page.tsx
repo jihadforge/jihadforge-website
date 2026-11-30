@@ -65,6 +65,7 @@ export default async function Home() {
         }).format(product.price_amount / 100),
         label: "JihadForge",
         imageUrl: featuredImage?.image_url ?? null,
+        imageAlt: featuredImage?.alt_text ?? "",
       };
     });
   return (
@@ -193,7 +194,7 @@ export default async function Home() {
                       src={product.imageUrl}
                       fill
                       sizes="(min-width: 1024px) 33vw, (min-width: 640px) 50vw, 100vw"
-                      alt=""
+                      alt={product.imageAlt}
                       className="absolute inset-0 h-full w-full object-cover transition duration-500 motion-safe:group-hover:scale-[1.035]"
                     />
                   ) : (

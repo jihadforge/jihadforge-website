@@ -14,11 +14,12 @@ import {
 } from "react";
 
 import { formatPrice, normalizeColor } from "@/lib/storefront-product";
-import { useCart } from "../../CartProvider";
+import { useCart, type CartItem } from "../../CartProvider";
 
 type ProductImage = {
   id: string;
   image_url: string;
+  alt_text?: string | null;
   is_featured: boolean;
   is_color_main: boolean;
   color: string | null;
@@ -67,11 +68,18 @@ function sortOption(a: string, b: string, preferredOrder: string[]) {
   return rank(a) - rank(b) || a.localeCompare(b);
 }
 
-export default function ProductClient({
+export default function ProductClient(props: ProductClientProps) {
+  const { addItem, cartCount } = useCart();
+  return <ProductPresentation {...props} addItem={addItem} cartCount={cartCount} />;
+}
+
+export function ProductPresentation({
   product,
   images,
   variants,
-}: ProductClientProps) {
+  addItem,
+  cartCount = 0,
+}: ProductClientProps & { addItem?: (item: CartItem) => void; cartCount?: number }) {
   const [selectedSize, setSelectedSize] = useState("");
   const [selectedColor, setSelectedColor] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -113,7 +121,6 @@ export default function ProductClient({
   const currentImage = galleryImages[selectedIndex] ?? mainImage;
   const currentImageUrl = currentImage?.image_url ?? null;
 
-  const { addItem, cartCount } = useCart();
   const selectedVariant = variants.find(
   (variant) =>
     variant.active &&
@@ -209,7 +216,7 @@ function isSizeAvailable(size: string) {
   }
 
   function handleAddToCart() {
-    if (!selectedVariant || remainingStock <= 0) return;
+    if (!addItem || !selectedVariant || remainingStock <= 0) return;
 
     const colorMainImage =
       galleryImages.find((image) => image.is_color_main)
@@ -253,7 +260,7 @@ function isSizeAvailable(size: string) {
   return (
     <main className="min-h-screen bg-[#080808] text-white">
       <div className="mx-auto max-w-[1400px] px-5 py-10 sm:px-8 lg:px-12">
-        <div className="flex items-center justify-between gap-4">
+        {addItem && <div className="flex items-center justify-between gap-4">
           <Link
             href="/#shop"
             className="text-xs font-bold uppercase tracking-[0.2em] text-white/45 transition hover:text-white"
@@ -267,7 +274,7 @@ function isSizeAvailable(size: string) {
           >
             Cart ({cartCount})
           </Link>
-        </div>
+        </div>}
 
         <section className="grid gap-12 py-14 lg:grid-cols-2 lg:items-start">
           <div>
@@ -287,7 +294,7 @@ function isSizeAvailable(size: string) {
                     src={currentImageUrl}
                     fill
                     sizes="(min-width: 1024px) 55vw, 100vw"
-                    alt={`${product.name} ${selectedColor}`}
+                    alt={currentImage?.alt_text || `${product.name} ${selectedColor}`.trim()}
                     className="object-cover"
                   />
                 </button>
@@ -459,14 +466,14 @@ function isSizeAvailable(size: string) {
               type="button"
               onClick={handleAddToCart}
               disabled={
-  !selectedSize ||
+  !addItem || !selectedSize ||
   !selectedColor ||
   !selectedVariant ||
   remainingStock <= 0
 }
               className="mt-10 w-full bg-white px-7 py-4 text-sm font-bold uppercase tracking-[0.18em] text-black transition enabled:hover:bg-[#c8c8c8] disabled:cursor-not-allowed disabled:bg-white/20 disabled:text-white/35 sm:w-auto"
             >
-              {variants.length === 0 ? "Unavailable" : !selectedSize
+              {!addItem ? "Draft preview · purchasing disabled" : variants.length === 0 ? "Unavailable" : !selectedSize
                 ? "Select a size"
                 : !selectedColor
                   ? "Select a color"
@@ -515,7 +522,7 @@ function isSizeAvailable(size: string) {
               src={currentImageUrl}
               fill
               unoptimized
-            alt={`${product.name} ${selectedColor}`}
+              alt={currentImage?.alt_text || `${product.name} ${selectedColor}`.trim()}
               className="object-contain"
             />
           </div>

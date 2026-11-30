@@ -4,6 +4,7 @@ import Stripe from "stripe";
 import { getStripeKey } from "@/lib/stripe-config";
 import { isCompletedCheckout } from "@/lib/payment-status";
 import { recoverShippingConfirmations } from "@/lib/shipping-confirmation";
+import { recoverMerchantNotices } from "@/lib/merchant-order-notice";
 import { recoverOrderConfirmations } from "@/lib/order-confirmation";
 import { processCheckoutSession } from "@/lib/stripe-order-handler";
 
@@ -117,9 +118,10 @@ export async function GET(request: Request) {
     if (abandonedError || typeof abandoned !== "number") failures++;
     const abandonedReleased = typeof abandoned === "number" ? abandoned : 0;
 
-    const [confirmations, shipping] = await Promise.all([
+    const [confirmations, shipping, merchant] = await Promise.all([
       recoverOrderConfirmations(supabase),
       recoverShippingConfirmations(supabase),
+      recoverMerchantNotices(supabase),
     ]);
     failures += confirmations.failures + shipping.failures;
 
@@ -127,6 +129,7 @@ export async function GET(request: Request) {
       {
         confirmationsRecovered: confirmations.recovered,
         shippingConfirmationsRecovered: shipping.recovered,
+        merchant,
         checked: reservations?.length ?? 0,
         released,
         abandonedReleased,
